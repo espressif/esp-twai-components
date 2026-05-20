@@ -1,0 +1,15 @@
+menu "ISO-TP Tester Example"
+
+    config EXAMPLE_ISO_TP_LOOPBACK
+        bool "Simulate the ECUs on the same board"
+        default y
+        help
+            The two ECUs are played by ISO-TP links of their own on the
+            same TWAI node, which talks to itself in loopback mode: short
+            the TX and RX pins and the example runs on a bare board. Only
+            one link of a node can receive an identifier, so one link takes
+            the functional requests of both ECUs here, where a real ECU has
+            a listener of its own. Turn this off to talk to real ECUs, or to
+            ecu_simulator.py on a PC with a CAN adapter.
+
+endmenu
