@@ -1,0 +1,14 @@
+[book]
+title = "ISO-TP Programming Guide"
+language = "en"
+
+[output.html]
+default-theme = "light"
+git-repository-url = "https://github.com/espressif/esp-twai-components/tree/main/protocol_stacks/esp_isotp"
+edit-url-template = "https://github.com/espressif/esp-twai-components/edit/main/protocol_stacks/esp_isotp/docs/{path}"
+additional-js = ["mermaid.min.js", "mermaid-init.js"]
+
+[preprocessor]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"

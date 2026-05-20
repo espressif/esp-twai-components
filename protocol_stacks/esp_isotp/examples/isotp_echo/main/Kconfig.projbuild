@@ -1,0 +1,23 @@
+menu "ISO-TP Echo Example"
+
+    config EXAMPLE_ISO_TP_CAN_FD
+        bool "Send CAN FD frames"
+        default n
+        depends on ISO_TP_ENABLE_CAN_FD
+        help
+            The links send CAN FD frames of 64 bytes with the bitrate switch,
+            and messages of up to 8192 bytes. The TWAI node gets a data phase
+            bitrate, and every other node on the bus has to cope with CAN FD
+            frames. Needs a target whose TWAI controller supports CAN FD,
+            ESP32-C5 for example.
+
+    config EXAMPLE_ISO_TP_DATA_BITRATE
+        int "Data phase bitrate"
+        default 2000000
+        range 1000000 8000000
+        depends on EXAMPLE_ISO_TP_CAN_FD
+        help
+            Bitrate of the data phase of the CAN FD frames, while the
+            arbitration phase keeps the bitrate set in the example.
+
+endmenu

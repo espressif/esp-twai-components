@@ -1,0 +1,90 @@
+menu "ISO-TP Protocol"
+
+    config ISO_TP_ENABLE_CAN_FD
+        bool "Enable CAN FD"
+        default n
+        depends on SOC_TWAI_SUPPORT_FD || SOC_TWAI_FD_SUPPORTED
+        help
+            Let the links send CAN FD frames of up to 64 bytes and receive
+            messages in CAN FD frames (ISO 15765-2:2016). A link sends CAN FD
+            frames once its frame length is set to one above 8
+            (esp_isotp_link_config_t::tx_frame_len); a message longer than
+            4095 bytes needs them. Frames are buffered with their largest
+            length for every link, whether it uses CAN FD or not, so leave
+            this off for networks of classic CAN frames only. Sending with
+            the bitrate switch requires the data phase timing of the TWAI
+            node to be configured.
+
+    config ISO_TP_DEFAULT_BLOCK_SIZE
+        int "Default Block Size"
+        default 8
+        range 1 32
+        help
+            Number of consecutive frames a link asks for with each flow control
+            frame it sends, used by links that leave their block size at 0
+            (esp_isotp_link_params_t). A block can arrive back-to-back, so
+            every link buffers this many frames plus a small margin between two
+            calls to esp_isotp_link_poll(), 32 frames at the very least. Higher
+            values improve throughput but require more buffer space.
+
+    config ISO_TP_DEFAULT_ST_MIN_US
+        int "Default STmin (microseconds)"
+        default 1000
+        range 0 50000
+        help
+            Minimum time gap between two consecutive frames, used by links that
+            leave their STmin at 0 (esp_isotp_link_params_t). It is requested
+            from the peer in every flow control frame, and is also kept as the
+            lower limit when the peer asks for a shorter gap. 0 means no gap.
+            With the default of 1000, one consecutive frame goes out per
+            millisecond; set it to 0 to transmit at the bus rate.
+
+    config ISO_TP_MAX_WFT_NUMBER
+        int "Maximum Wait Frame Number"
+        default 1
+        range 1 10
+        help
+            Number of flow control wait frames a link accepts from the peer in
+            a row before it gives up on its transmission, used by links that
+            leave their limit at 0 (esp_isotp_link_params_t).
+
+    config ISO_TP_DEFAULT_RESPONSE_TIMEOUT_US
+        int "Default Response Timeout (microseconds)"
+        default 100000
+        range 10000 5000000
+        help
+            Time a link gives its peer for a flow control frame while the link
+            is sending, or for the next consecutive frame while the link is
+            receiving, used by links that leave their timeout at 0
+            (esp_isotp_link_params_t). Common values: 100000 (100 ms) for
+            diagnostics, 1000000 (1 s) for peers that answer slowly.
+
+    config ISO_TP_TX_FRAME_POOL_SIZE
+        int "Default TX Frame Pool Size"
+        default 8
+        range 1 64
+        help
+            Number of CAN frames a link can hand over to the TWAI driver at
+            once, used when esp_isotp_link_config_t::tx_frame_pool_size is 0.
+            The frames are given back when the driver reports their
+            transmission. With STmin 0, one esp_isotp_link_poll() call sends up
+            to this many consecutive frames. Keep the value at or below the
+            transmit queue depth of the TWAI node.
+
+    config ISO_TP_FRAME_PADDING
+        bool "Enable Frame Padding"
+        default n
+        help
+            Enable padding of ISO-TP message frames to full CAN frame size.
+            When enabled, frames are padded with ISO_TP_FRAME_PADDING_VALUE.
+
+    config ISO_TP_FRAME_PADDING_VALUE
+        hex "Frame Padding Value"
+        default 0xAA
+        range 0x00 0xFF
+        depends on ISO_TP_FRAME_PADDING
+        help
+            Value used for padding when ISO_TP_FRAME_PADDING is enabled.
+            Common values: 0x00, 0xAA, 0xCC, 0xFF.
+
+endmenu
