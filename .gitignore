@@ -2,6 +2,9 @@
 .pytest_cache/
 __pycache__/
 
+# Node / web tools — resolve fresh dependency versions in CI, do not pin a lockfile
+tools/web_gsusb/package-lock.json
+
 # ESP-IDF build artifacts
 build/
 build_*_*/
