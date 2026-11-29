@@ -39,6 +39,11 @@ jobs:
           # build_docs.py can run "mdbook-mermaid install" before "mdbook build".
           cargo install mdbook-mermaid --locked
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -67,6 +72,22 @@ jobs:
           fi
           # The default is to build every component and report all failures at the end.
           python3 ./tools/build_docs.py --version "$version" --output-dir docs_build_output
+
+      # Scoped to the web_gsusb tool only. Any additional web tool must get its
+      # own build step here (and its own output directory under docs_build_output).
+      - name: Build WebGS-USB tool (web_gsusb only)
+        run: |
+          set -euo pipefail
+          tool_dir="tools/web_gsusb"
+          # Keep Vite's default relative base ("./") so the built index.html
+          # references assets relative to its own directory. The check-links
+          # step below resolves links with --root-dir docs_build_output, so an
+          # absolute "/..." base would be remapped to a non-existent path and
+          # fail the check. Relative URLs also work at the GitHub Pages path.
+          npm --prefix "$tool_dir" install
+          npm --prefix "$tool_dir" run build
+          mkdir -p "docs_build_output/${tool_dir}"
+          cp -R "$tool_dir"/dist/. "docs_build_output/${tool_dir}/"
 
       - name: Check links
         uses: lycheeverse/lychee-action@v2

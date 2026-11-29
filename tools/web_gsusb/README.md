@@ -1,0 +1,90 @@
+# WebGS-USB
+
+A browser-based host for **gs_usb** (candleLight) USB-CAN adapters. It speaks the same wire protocol as the Linux `gs_usb` kernel driver, but entirely in the browser over **WebUSB** — no driver, no install, no account. Open the page, pick a device, and you have a graphical `candump` + `cansend` for CAN and CAN FD.
+
+This is the companion tool for the [`usb_twai_adapter`](https://cnb.cool/esp-code/esp-idf/-/blob/main/examples/peripherals/twai/usb_twai_adapter/README.md) example, where an ESP32-Series chip emulates a gs_usb adapter.
+
+## Requirements
+
+- A Chromium-based browser with WebUSB (Chrome, Edge, Opera), served over `https://` or `localhost`.
+- A gs_usb-compatible adapter. All VID/PIDs from the Linux `gs_usb` driver are supported: `1d50:606f` (candleLight / Geschwister Schneider), `1209:2323` (candleLight), `1cd2:606f` (CANext FD), `16d0:10b8` (CANdebugger FD), `16d0:0f30` (Saint3) and `1209:ca01` (CANNECTIVITY).
+
+> On Linux the in-kernel `gs_usb` driver may already claim the device. Detach it first (`sudo rmmod gs_usb`), or use an adapter that is not bound.
+
+## Features
+
+- **Connect & go** — selecting a device reads its capabilities and starts the channel in one step. Arbitration / data bitrates (presets or custom), CAN FD, listen-only, loopback, one-shot, triple sampling and hardware timestamps.
+- **Wireshark-style capture list** — one row per frame, growing downwards: timestamp (relative to the first frame, wall clock, or device µs), TX/RX direction, frame type, ID, DLC and hex payload. Click any row to inspect its fields and hex dump. Error frames are decoded into readable summaries (bus-off, error passive, …). Column widths are resizable and persisted.
+- **DBC signal decoding** — import a `.dbc` file to map IDs to message names and decode payloads into named signals with physical values and units. Intel and Motorola byte order, signed values, scale/offset, value tables (`VAL_`) and multiplexed signals are supported; the database is persisted in `localStorage`. Decoded values appear inline in the list, in the detail view and in CSV exports.
+- **Advanced filtering** — free text (ID / data / type / DBC name / signal), ID range, ID mask + value, direction, DLC range, and exclusion (invert) filtering. The display filter re-evaluates the whole capture, and "Export · Filtered" writes only matching frames.
+- **Trigger capture** — arm a match trigger (fire on the first hit) or a count trigger (fire after N hits), optionally constrained by ID, data prefix and direction. Frames are held in a pre-trigger ring and only recorded once the trigger fires — useful for intermittent faults. Statistics always reflect the full bus.
+- **Bus statistics** — live bus load, frame rate, error rate and a Top-N list of IDs by traffic, alongside TEC/REC counters and controller state in the device panel.
+- **Time synchronisation** — the device SOF µs counter is read via the `GS_USB_BREQ_TIMESTAMP` control request when the channel starts, so hardware timestamps can be shown relative to the first frame or aligned to host wall-clock time.
+- **cansend-style composer** — `123#DEADBEEF`, `1F334455#0011`, `123##1DEADBEEF` (FD + BRS), `123#R8` (remote), with repeat count and interval. Cyclic sends are **interruptible** (Stop button, also aborts the interval wait), recent frames are reusable from a dropdown with favorites, and a **multi-frame sequence** sends one expression per line in order.
+- **Export** — candump (`.log`), CSV, Vector ASC (`.asc`) and Vector BLF (`.blf`). candump uses the canonical `(<seconds>) can0 <id>#<data>` form, error frames keep the `<8-digit err ID>#<data>` encoding, and ASC/BLF are layout-compatible with `python-can` / Vector tools. Each format can export all frames or only the current filter result.
+- **Device & bus panel** — product / serial, firmware and hardware versions, CAN clock, FD capability, TEC/REC counters, controller state (polled every second via `GET_STATE`) and the statistics above.
+- **Multi-channel adapters** — when a device reports more than one channel, a channel selector appears in the toolbar. All bit-timing, mode and state control transfers use the selected channel, and RX frames are tagged with their source channel.
+- **Hot-unplug** — `navigator.usb` `disconnect` events clear the connection state and show a notice immediately, instead of failing on the next send.
+- **Persistence** — channel settings, filters, trigger config, column widths, recent/favorite send frames, the imported DBC and the theme are all stored in `localStorage`.
+- Light/dark theme, zero backend.
+
+## Getting started
+
+```bash
+npm install
+npm run dev        # dev server
+npm run build      # typecheck + production bundle in dist/
+npm run preview    # serve the production bundle
+```
+
+The build is fully static. Vite uses a relative `base` (`"./"`), so `dist/` can be dropped on any static host or served from a local folder. Asset URLs are resolved against `index.html`'s own directory, which also works when the tool is published at a nested path such as `/esp-twai-components/latest/tools/web_gsusb/` on GitHub Pages.
+
+`BASE_URL` can override the base if you deliberately need an absolute deploy path, but the docs build keeps the relative default: the CI link checker resolves built pages under `docs_build_output`, and absolute `/...` URLs would point to a non-existent path there.
+
+## Architecture
+
+```
+src/
+├── gsusb/          # protocol layer — no React, no DOM
+│   ├── protocol.ts # wire constants & struct sizes (mirrors main/gs_usb.h)
+│   ├── device.ts   # WebUSB driver: control transfers, bulk I/O, bit timing,
+│   │               # TIMESTAMP clock alignment, hot-unplug-safe disconnect
+│   ├── parse.ts     # canutils text <-> frame, frame description
+│   ├── dbc.ts       # DBC parser + signal decoder (Intel/Motorola, VAL_, mux)
+│   └── export.ts    # candump / CSV / Vector ASC / Vector BLF exporters
+├── hooks/          # frame buffer (rAF batching, stats, trigger), persisted state
+├── components/    # Toolbar / FilterBar / FrameTable / SendBar / DevicePanel / DbcManager
+│   └── ui/         # shadcn/ui primitives (Radix + Tailwind)
+├── lib/            # filter.ts (filter + trigger matching), utils.ts (formatting)
+└── App.tsx         # composition & connection state machine
+```
+
+The protocol layer is intentionally framework-free. `device.ts` owns the USB device and emits decoded frame events; React only renders them. Incoming frames are buffered and flushed once per animation frame, with a 5,000-row rolling window, so a saturated bus does not stall the UI.
+
+## Protocol handshake
+
+Mirrors `drivers/net/can/usb/gs_usb.c`:
+
+1. `HOST_FORMAT` — declare host byte order (`0x0000beef`).
+2. `DEVICE_CONFIG` — channel count, firmware / hardware version.
+3. `GET_BT_CONST` — then `GET_BT_CONST_EXT` when the FD feature bit is set, to obtain arbitration and data-phase timing limits.
+4. `SET_BITTIMING` (and `SET_DATA_BITTIMING` for FD) — bit timing is computed with the kernel's algorithm, targeting an 87.5% sample point.
+5. `MODE START / RESET` — open or close the channel.
+6. Bulk IN/OUT — `gs_host_frame` exchange; `echo_id` distinguishes TX confirmations from received frames.
+
+## Notes
+
+- DLC values on the wire are DLC codes, not byte counts (codes 9–15 map to 12–64 bytes). Both the send and receive paths use `CAN_DLC_TO_LEN`.
+- Devices without the FD feature bit do not implement `GET_BT_CONST_EXT`; the driver falls back to the classic-only constants.
+- Hardware timestamps are appended to each host frame when enabled; classic frames place them at `data[8]`, FD frames after `data[64]`.
+- Multi-channel control requests pass the channel index in `wValue` (as the Linux driver does); `wIndex` carries the USB interface number.
+- Bulk IN frames are reassembled across transfer boundaries with a carry-over buffer, so a frame split between USB packets is not lost.
+- Error frames export in canonical candump form: `<8-digit error ID>#<data hex>`, e.g. `20000004#0000000000000000`.
+- Real hardware validation requires a board flashed with `usb_twai_adapter`.
+
+## Analysis features
+
+- **DBC**: the parser implements the widely used `BO_` / `SG_` / `VAL_` subset. IDs in a DBC are decimal (bit 31 marks an extended ID); signal start bits follow the DBC convention — LSB for Intel (`@1`), MSB for Motorola (`@0`, sawtooth). Physical value = `raw * factor + offset`. Multiplexed signals (`mN`) are only decoded when the `M` multiplexor matches. A minimal signal line without `[min|max]` or a quoted unit is accepted.
+- **Statistics**: bus load is estimated from the approximate on-wire bit length of each frame over a trailing 1-second window divided by the configured arbitration bitrate; frame rate and load decay to zero when the bus goes silent.
+- **Trigger**: while armed, frames are buffered in a ring of `preTrigger` length and are not shown until the trigger fires; the frame that fires the trigger is included. Counters and statistics are computed from every received frame regardless.
+- **Export layouts**: ASC/BLF were cross-checked against `python-can` (`can/io/asc.py`, `can/io/blf.py`). BLF is written as a single uncompressed log container (method 0), so readers do not need zlib support. Times are relative to the first captured frame.
