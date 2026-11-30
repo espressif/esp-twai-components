@@ -65,9 +65,8 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
         <div className="rounded-lg border border-dashed p-3 text-xs leading-relaxed text-muted-foreground">
           <p className="mb-2 font-medium text-foreground">Supported adapters</p>
           <ul className="space-y-1.5 font-mono text-[11px]">
+            <li>custom VID/PID <span className="text-muted-foreground">typed next to Connect</span></li>
             <li>candleLight <span className="text-muted-foreground">1d50:606f · 1209:2323</span></li>
-            <li>CANext FD / CANdebugger FD / Saint3 / CANNECTIVITY</li>
-            <li>esp-idf <span className="text-muted-foreground">usb_twai_adapter</span></li>
           </ul>
         </div>
       </aside>

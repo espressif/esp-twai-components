@@ -17,6 +17,7 @@ import {
   GS_CAN_MODE_LOOP_BACK,
   GS_CAN_MODE_LISTEN_ONLY,
   GS_CAN_MODE_ONE_SHOT,
+  GS_CAN_MODE_PRESUME_ACK,
   GS_CAN_MODE_TRIPLE_SAMPLE,
   GS_USB_BREQ,
   GS_HOST_FRAME_CLASSIC_SIZE,
@@ -40,15 +41,22 @@ function readU32Array(view: DataView, byteOffset: number, count: number): Uint32
   return out
 }
 
-/** USB VID/PID pairs accepted by the Linux gs_usb driver. */
-export const SUPPORTED_DEVICES: ReadonlyArray<{ vendorId: number; productId: number }> = [
-  { vendorId: 0x1d50, productId: 0x606f }, // Geschwister Schneider / candleLight (gs_usb 1)
+/**
+ * USB VID/PID pairs the Linux `gs_usb` driver binds. A custom pair from
+ * menuconfig is added by the caller; it is not hardcoded here.
+ */
+export const KERNEL_GS_USB_DEVICES: ReadonlyArray<{ vendorId: number; productId: number }> = [
+  { vendorId: 0x1d50, productId: 0x606f }, // Geschwister Schneider / candleLight
   { vendorId: 0x1209, productId: 0x2323 }, // candleLight
-  { vendorId: 0x1cd2, productId: 0x606f }, // CES CANext FD
-  { vendorId: 0x16d0, productId: 0x10b8 }, // ABE CANdebugger FD
-  { vendorId: 0x16d0, productId: 0x0f30 }, // Xylanta Saint3
-  { vendorId: 0x1209, productId: 0xca01 }, // CANNECTIVITY
 ]
+
+/** Parse a 1–4 digit hex USB id. Accepts an optional `0x` prefix. */
+export function parseUsbId(text: string): number | undefined {
+  const hex = text.trim().toLowerCase().replace(/^0x/, "")
+  if (!/^[0-9a-f]{1,4}$/.test(hex)) return undefined
+  const id = Number.parseInt(hex, 16)
+  return id >= 1 && id <= 0xffff ? id : undefined
+}
 
 export interface BtConst {
   feature: number
@@ -76,6 +84,8 @@ export interface OpenOptions {
   fd: boolean
   listenOnly?: boolean
   loopBack?: boolean
+  /** Ignore a missing ACK (TWAI self-test). Does not loop the frame back. */
+  presumeAck?: boolean
   oneShot?: boolean
   tripleSample?: boolean
   /** request hardware timestamps from the device */
@@ -174,9 +184,10 @@ export class GsUsbDevice {
     return typeof navigator !== "undefined" && "usb" in navigator
   }
 
-  static async requestPair(): Promise<GsUsbDevice> {
+  static async requestPair(custom?: { vendorId: number; productId: number }): Promise<GsUsbDevice> {
     if (!this.isSupported()) throw new Error("WebUSB is unavailable. Use Chrome or Edge over HTTPS/localhost.")
-    const usbDevice = await navigator.usb.requestDevice({ filters: [...SUPPORTED_DEVICES] })
+    const filters = custom ? [...KERNEL_GS_USB_DEVICES, custom] : [...KERNEL_GS_USB_DEVICES]
+    const usbDevice = await navigator.usb.requestDevice({ filters })
     return this.fromUsbDevice(usbDevice)
   }
 
@@ -352,6 +363,7 @@ export class GsUsbDevice {
     if (fd) flags |= GS_CAN_MODE_FD
     if (opts.listenOnly) flags |= GS_CAN_MODE_LISTEN_ONLY
     if (opts.loopBack) flags |= GS_CAN_MODE_LOOP_BACK
+    if (opts.presumeAck) flags |= GS_CAN_MODE_PRESUME_ACK
     if (opts.oneShot) flags |= GS_CAN_MODE_ONE_SHOT
     if (opts.tripleSample) flags |= GS_CAN_MODE_TRIPLE_SAMPLE
     if (hwTimestamp) flags |= GS_CAN_MODE_HW_TIMESTAMP
@@ -394,18 +406,22 @@ export class GsUsbDevice {
   // -------------------------------------------------------------------------
   async send(canId: number, data: Uint8Array, opts: SendOptions): Promise<void> {
     if (!this.running) throw new Error("Channel is not running")
-    const fd = opts.fd && this.fdCapable
-    const frame = new Uint8Array(fd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE)
+    // Once the channel is in FD mode, every host frame is the 76-byte FD size,
+    // including classic frames. The FD flag marks this frame, not the buffer size.
+    // A 20-byte classic write never completes the device's reassembly, so nothing is sent.
+    const channelFd = (this.modeFlags & GS_CAN_MODE_FD) !== 0
+    const frameFd = opts.fd && channelFd
+    const frame = new Uint8Array(channelFd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE)
     const view = new DataView(frame.buffer)
     view.setUint32(0, this.seq++ & 0x7fffffff, true)
     view.setUint32(4, canId, true)
     frame[8] = opts.dlc
     frame[9] = this.activeChannel
-    frame[10] = (fd ? 0x02 : 0) | (opts.brs ? 0x04 : 0)
+    frame[10] = (frameFd ? 0x02 : 0) | (frameFd && opts.brs ? 0x04 : 0)
     frame[11] = 0
-    const maxPayload = fd ? 64 : 8
+    const maxPayload = frameFd ? 64 : 8
     if (data.length > maxPayload) {
-      throw new Error(`Payload of ${data.length} bytes exceeds the ${fd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`)
+      throw new Error(`Payload of ${data.length} bytes exceeds the ${frameFd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`)
     }
     frame.set(data.subarray(0, maxPayload), GS_HOST_FRAME_HEADER_SIZE)
     const result = await this.usbDevice.transferOut(this.endpointOut.endpointNumber, frame)
@@ -449,13 +465,21 @@ export class GsUsbDevice {
     const hwTs = (this.modeFlags & GS_CAN_MODE_HW_TIMESTAMP) !== 0
     const fdMode = (this.modeFlags & GS_CAN_MODE_FD) !== 0
     const frameSize = (fdMode ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE) + (hwTs ? 4 : 0)
+    // Read in large chunks and slice frames out of the byte stream, like the
+    // Linux gs_usb driver's big URBs. The device sends frames as a continuous
+    // stream and may coalesce a frame tail with the next frame's head into one
+    // full USB packet. An exact frame-size transfer then hits babble (the
+    // packet no longer fits the URB) and the stream misaligns permanently.
+    // A multiple of the packet size always has room for any packet.
+    const mps = this.endpointIn.packetSize || 64
+    const readSize = Math.ceil((frameSize * 8) / mps) * mps
     // Carry-over is local to this loop. A superseded loop must never share it
     // with a newer one (which may use a different frame stride after reconfig).
     let carry: Uint8Array = new Uint8Array(0)
     let backoffMs = 200
     while (!this.stopping && this.running && gen === this.generation) {
       try {
-        const result = await this.usbDevice.transferIn(this.endpointIn.endpointNumber, Math.max(frameSize, 64))
+        const result = await this.usbDevice.transferIn(this.endpointIn.endpointNumber, readSize)
         // stop()/start() may have superseded this loop while we were parked in
         // transferIn. That transfer's data belongs to the old configuration —
         // drop it and let the current loop own the endpoint exclusively.

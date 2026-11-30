@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { Usb, Play, Square, SlidersHorizontal, ChevronDown, ChevronUp } from "lucide-react"
+import { Usb, Play, Square, Settings2, ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
@@ -15,8 +15,10 @@ import {
   GS_CAN_FEATURE_LISTEN_ONLY,
   GS_CAN_FEATURE_LOOP_BACK,
   GS_CAN_FEATURE_ONE_SHOT,
+  GS_CAN_FEATURE_PRESUME_ACK,
   GS_CAN_FEATURE_TRIPLE_SAMPLE,
 } from "@/gsusb/protocol"
+import { parseUsbId } from "@/gsusb/device"
 import { cn, formatBitrate } from "@/lib/utils"
 
 export const BITRATE_PRESETS = [125000, 250000, 500000, 800000, 1000000]
@@ -30,6 +32,7 @@ export interface ChannelConfig {
   fd: boolean
   listenOnly: boolean
   loopBack: boolean
+  presumeAck: boolean
   oneShot: boolean
   tripleSample: boolean
   hwTimestamp: boolean
@@ -44,6 +47,10 @@ interface ToolbarProps {
   channels: number
   config: ChannelConfig
   onConfigChange: (patch: Partial<ChannelConfig>) => void
+  /** menuconfig VID, hex text. Empty until the user types it. */
+  customVid: string
+  customPid: string
+  onCustomIdChange: (patch: { vid?: string; pid?: string }) => void
   onConnect: () => void
   onDisconnect: () => void
   onStart: () => void
@@ -61,6 +68,9 @@ export function Toolbar({
   channels,
   config,
   onConfigChange,
+  customVid,
+  customPid,
+  onCustomIdChange,
   onConnect,
   onDisconnect,
   onStart,
@@ -80,6 +90,8 @@ export function Toolbar({
           <Usb />
           {connected ? "Disconnect" : "Connect"}
         </Button>
+        <UsbIdField label="VID" value={customVid} onChange={(vid) => onCustomIdChange({ vid })} />
+        <UsbIdField label="PID" value={customPid} onChange={(pid) => onCustomIdChange({ pid })} />
 
         <Separator orientation="vertical" className="h-6" />
 
@@ -177,8 +189,9 @@ export function Toolbar({
           )}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" onClick={() => setAdvanced((v) => !v)} aria-label="Advanced options" aria-expanded={advanced}>
-                {advanced ? <ChevronUp /> : <ChevronDown />}
+              <Button variant={advanced ? "secondary" : "ghost"} size="sm" onClick={() => setAdvanced((v) => !v)} aria-label="Advanced options" aria-expanded={advanced} className="gap-1 px-2">
+                <Settings2 />
+                <ChevronDown className={cn("size-3 text-muted-foreground transition-transform", advanced && "rotate-180")} />
               </Button>
             </TooltipTrigger>
             <TooltipContent>Advanced options</TooltipContent>
@@ -188,9 +201,9 @@ export function Toolbar({
 
       {advanced && (
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t bg-muted/40 px-4 py-3">
-          <SlidersHorizontal className="size-4 text-muted-foreground" aria-hidden />
           <AdvancedCheck label="Listen-only" checked={config.listenOnly} supported={has(GS_CAN_FEATURE_LISTEN_ONLY)} disabled={locked} onChange={(v) => onConfigChange({ listenOnly: v })} />
-          <AdvancedCheck label="Loopback" checked={config.loopBack} supported={has(GS_CAN_FEATURE_LOOP_BACK)} disabled={locked} onChange={(v) => onConfigChange({ loopBack: v })} />
+          <AdvancedCheck label="Loopback" hint="Receive this node's own frames. Another node must still ACK." checked={config.loopBack} supported={has(GS_CAN_FEATURE_LOOP_BACK)} disabled={locked} onChange={(v) => onConfigChange({ loopBack: v })} />
+          <AdvancedCheck label="Presume ACK" hint="Ignore a missing ACK. Together with Loopback, this is a single-node test." checked={config.presumeAck ?? false} supported={has(GS_CAN_FEATURE_PRESUME_ACK)} disabled={locked} onChange={(v) => onConfigChange({ presumeAck: v })} />
           <AdvancedCheck label="One-shot" checked={config.oneShot} supported={has(GS_CAN_FEATURE_ONE_SHOT)} disabled={locked} onChange={(v) => onConfigChange({ oneShot: v })} />
           <AdvancedCheck label="Triple sampling" checked={config.tripleSample} supported={has(GS_CAN_FEATURE_TRIPLE_SAMPLE)} disabled={locked} onChange={(v) => onConfigChange({ tripleSample: v })} />
           <AdvancedCheck label="HW timestamps" checked={config.hwTimestamp} supported={has(GS_CAN_FEATURE_HW_TIMESTAMP)} disabled={locked} onChange={(v) => onConfigChange({ hwTimestamp: v })} />
@@ -203,14 +216,34 @@ export function Toolbar({
   )
 }
 
+function UsbIdField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const invalid = value.trim() !== "" && parseUsbId(value) === undefined
+  return (
+    <Label className="gap-1.5 text-xs text-muted-foreground">
+      {label}
+      <Input
+        className={cn("h-8 w-20 font-mono text-xs", invalid && "border-destructive")}
+        placeholder="hex"
+        spellCheck={false}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={`Custom USB ${label}`}
+        title="Hex ID from menuconfig. Both boxes must contain a value before this pair is added to the device list. A gray hint is not a value."
+      />
+    </Label>
+  )
+}
+
 function AdvancedCheck({
   label,
+  hint,
   checked,
   supported,
   disabled,
   onChange,
 }: {
   label: string
+  hint?: string
   checked: boolean
   supported: boolean
   disabled: boolean
@@ -219,7 +252,7 @@ function AdvancedCheck({
   return (
     <Label
       className={cn("gap-2 text-xs font-normal", supported ? "cursor-pointer" : "cursor-not-allowed opacity-50")}
-      title={supported ? undefined : "Not supported by this adapter"}
+      title={supported ? hint : "Not supported by this adapter"}
     >
       <Checkbox checked={checked && supported} disabled={disabled || !supported} onCheckedChange={(v) => onChange(v === true)} />
       {label}

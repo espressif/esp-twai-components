@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#18181b"/>
-  <path d="M7 11h11a5 5 0 0 1 0 10H7z" fill="none" stroke="#fafafa" stroke-width="2.5"/>
-  <path d="M20 12.5h2.5M20 16h4M20 19.5h2.5" stroke="#fafafa" stroke-width="2.5" stroke-linecap="round"/>
+  <rect width="32" height="32" rx="8" fill="#16161a"/>
+  <!-- Recessive idle, then a TX dominant bit, idle, an RX dominant bit, idle. -->
+  <path d="M4.5 11.5H9" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M9 11.5V21h5.5V11.5" fill="none" stroke="#6aa2ff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.5 11.5H18" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M18 11.5V21h5.5V11.5" fill="none" stroke="#3dbe86" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23.5 11.5H27.5" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
 </svg>

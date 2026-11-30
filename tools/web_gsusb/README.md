@@ -7,14 +7,16 @@ This is the companion tool for the [`usb_twai_adapter`](https://cnb.cool/esp-cod
 ## Requirements
 
 - A Chromium-based browser with WebUSB (Chrome, Edge, Opera), served over `https://` or `localhost`.
-- A gs_usb-compatible adapter. All VID/PIDs from the Linux `gs_usb` driver are supported: `1d50:606f` (candleLight / Geschwister Schneider), `1209:2323` (candleLight), `1cd2:606f` (CANext FD), `16d0:10b8` (CANdebugger FD), `16d0:0f30` (Saint3) and `1209:ca01` (CANNECTIVITY).
+- A gs_usb-compatible adapter. The picker includes candleLight `1d50:606f` and `1209:2323`, which have been tested. Type any other VID/PID — the one chosen in the `usb_twai_adapter` menuconfig — into the fields next to Connect. Those two values are stored in the browser and added to the picker, so a firmware ID change does not require a new build of this page.
 
-> On Linux the in-kernel `gs_usb` driver may already claim the device. Detach it first (`sudo rmmod gs_usb`), or use an adapter that is not bound.
+> The candleLight IDs are claimed by `gs_usb`. Detach that driver first (`sudo rmmod gs_usb`), or the browser cannot claim the interface. A custom pair is not claimed unless it is one of those two.
+>
+> On Linux, WebUSB also needs read-write access to the usbfs node. A udev rule with `TAG+="uaccess"` for the adapter's VID/PID grants it to the active local session. Without that, `USBDevice.open()` fails with `Access denied`.
 
 ## Features
 
-- **Connect & go** — selecting a device reads its capabilities and starts the channel in one step. Arbitration / data bitrates (presets or custom), CAN FD, listen-only, loopback, one-shot, triple sampling and hardware timestamps.
-- **Wireshark-style capture list** — one row per frame, growing downwards: timestamp (relative to the first frame, wall clock, or device µs), TX/RX direction, frame type, ID, DLC and hex payload. Click any row to inspect its fields and hex dump. Error frames are decoded into readable summaries (bus-off, error passive, …). Column widths are resizable and persisted.
+- **Connect & go** — selecting a device reads its capabilities and starts the channel in one step. Arbitration / data bitrates (presets or custom), CAN FD, listen-only, loopback, presume-ack, one-shot, triple sampling and hardware timestamps. Loopback receives this node's own frames and still needs another node to ACK. Presume ACK ignores a missing ACK; a single node checks both. It is an Espressif extension (mode bit 30) implemented by `usb_twai_adapter`, not by the Linux `gs_usb` driver.
+- **Wireshark-style capture list** — one row per frame, growing downwards: timestamp (relative to the first frame, wall clock, or device µs), TX/RX direction, frame type, ID, DLC and hex payload. Click a row to expand its fields and hex dump; each row toggles on its own, so several can stay open. Error frames are decoded into readable summaries (bus-off, error passive, …). Column widths are resizable and persisted.
 - **DBC signal decoding** — import a `.dbc` file to map IDs to message names and decode payloads into named signals with physical values and units. Intel and Motorola byte order, signed values, scale/offset, value tables (`VAL_`) and multiplexed signals are supported; the database is persisted in `localStorage`. Decoded values appear inline in the list, in the detail view and in CSV exports.
 - **Advanced filtering** — free text (ID / data / type / DBC name / signal), ID range, ID mask + value, direction, DLC range, and exclusion (invert) filtering. The display filter re-evaluates the whole capture, and "Export · Filtered" writes only matching frames.
 - **Trigger capture** — arm a match trigger (fire on the first hit) or a count trigger (fire after N hits), optionally constrained by ID, data prefix and direction. Frames are held in a pre-trigger ring and only recorded once the trigger fires — useful for intermittent faults. Statistics always reflect the full bus.

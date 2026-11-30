@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Usb, TriangleAlert, X, CircleHelp, Sun, Moon, CirclePause, CirclePlay, Activity } from "lucide-react"
-import { GsUsbDevice, type FrameListener } from "@/gsusb/device"
+import { GsUsbDevice, parseUsbId, type FrameListener } from "@/gsusb/device"
 import {
   GS_CAN_FEATURE_HW_TIMESTAMP,
   GS_CAN_FEATURE_LISTEN_ONLY,
   GS_CAN_FEATURE_LOOP_BACK,
   GS_CAN_FEATURE_ONE_SHOT,
+  GS_CAN_FEATURE_PRESUME_ACK,
   GS_CAN_FEATURE_TRIPLE_SAMPLE,
 } from "@/gsusb/protocol"
 import { parseCanutils, requestToIdAndData } from "@/gsusb/parse"
@@ -23,6 +24,9 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
 import { DEFAULT_FILTER, DEFAULT_TRIGGER, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
 
+/** Menuconfig defaults. A blank pair is not sent to the browser chooser. */
+const DEFAULT_USB_ID = { vid: "303a", pid: "4020" }
+
 const DEFAULT_CONFIG: ChannelConfig = {
   channel: 0,
   bitrate: 500000,
@@ -30,6 +34,7 @@ const DEFAULT_CONFIG: ChannelConfig = {
   fd: false,
   listenOnly: false,
   loopBack: false,
+  presumeAck: false,
   oneShot: false,
   tripleSample: false,
   hwTimestamp: true,
@@ -53,6 +58,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export default function App() {
   const [config, setConfig] = usePersistentState<ChannelConfig>("channel", DEFAULT_CONFIG)
+  const [customUsbId, setCustomUsbId] = usePersistentState("usbid", DEFAULT_USB_ID)
   const [theme, setTheme] = usePersistentState<"light" | "dark">("theme", "light")
   const [filter, setFilter] = usePersistentState<CaptureFilter>("filter", DEFAULT_FILTER)
   const [trigger, setTrigger] = usePersistentState<TriggerConfig>("trigger", DEFAULT_TRIGGER)
@@ -94,6 +100,14 @@ export default function App() {
     document.documentElement.classList.toggle("dark", theme === "dark")
   }, [theme])
 
+  // The first version stored an empty pair while the boxes only showed placeholders.
+  // An empty pair is left out of the chooser, which Chrome reports as no compatible device.
+  useEffect(() => {
+    if (!customUsbId.vid.trim() && !customUsbId.pid.trim()) setCustomUsbId(DEFAULT_USB_ID)
+    // Only repair a saved blank pair. Later edits, including clearing one field, stay as typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const frameListener = useMemo<FrameListener>(() => (frame) => push(frame), [push])
 
   const startOptions = useCallback(
@@ -110,6 +124,7 @@ export default function App() {
         fd: config.fd && dev.fdCapable,
         listenOnly: config.listenOnly && has(GS_CAN_FEATURE_LISTEN_ONLY),
         loopBack: config.loopBack && has(GS_CAN_FEATURE_LOOP_BACK),
+        presumeAck: !!config.presumeAck && has(GS_CAN_FEATURE_PRESUME_ACK),
         oneShot: config.oneShot && has(GS_CAN_FEATURE_ONE_SHOT),
         tripleSample: config.tripleSample && has(GS_CAN_FEATURE_TRIPLE_SAMPLE),
         hwTimestamp: config.hwTimestamp && has(GS_CAN_FEATURE_HW_TIMESTAMP),
@@ -134,7 +149,9 @@ export default function App() {
     setNotice(null)
     let dev: GsUsbDevice | null = null
     try {
-      dev = await GsUsbDevice.requestPair()
+      const vendorId = parseUsbId(customUsbId.vid)
+      const productId = parseUsbId(customUsbId.pid)
+      dev = await GsUsbDevice.requestPair(vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined)
       dev.onFrame(frameListener)
       dev.onError((message) => setError(message ?? null))
       deviceRef.current = dev
@@ -159,7 +176,7 @@ export default function App() {
     } finally {
       setBusy(false)
     }
-  }, [frameListener, startOptions, resetConnectionState])
+  }, [customUsbId.vid, customUsbId.pid, frameListener, startOptions, resetConnectionState])
 
   const handleDisconnect = useCallback(async () => {
     setBusy(true)
@@ -375,6 +392,9 @@ export default function App() {
           channels={deviceInfo?.channels ?? 1}
           config={config}
           onConfigChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+          customVid={customUsbId.vid}
+          customPid={customUsbId.pid}
+          onCustomIdChange={(patch) => setCustomUsbId((prev) => ({ ...prev, ...patch }))}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
           onStart={handleStart}
@@ -412,6 +432,8 @@ export default function App() {
               paused={paused}
               running={running}
               connected={connected}
+              customVid={customUsbId.vid}
+              customPid={customUsbId.pid}
               dbcLoaded={dbc !== null}
               widths={{ ...DEFAULT_WIDTHS, ...widths }}
               onWidthsChange={setWidths}

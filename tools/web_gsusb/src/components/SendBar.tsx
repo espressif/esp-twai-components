@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Send, LoaderCircle, Square, Clock3, Star, ListPlus, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Badge } from "@/components/ui/badge"
 import { Label } from "@/components/ui/label"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
@@ -29,7 +28,8 @@ interface SendBarProps {
 const SYNTAX = [
   { token: "123#DEADBEEF", label: "Classic" },
   { token: "1F334455#0011", label: "Extended ID" },
-  { token: "123##1DEADBEEF", label: "FD · BRS", fd: true },
+  { token: "123##0DEADBEEF", label: "FD", fd: true },
+  { token: "123##1DEADBEEF01020304", label: "BRS", fd: true },
   { token: "123#R8", label: "Remote" },
 ] as const
 
@@ -177,15 +177,30 @@ export function SendBar({ fdEnabled, disabled, onSend, history, onHistoryChange 
         )}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+      <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11px] text-muted-foreground">
         <span className="mr-1 font-medium uppercase tracking-wider">Syntax</span>
-        {SYNTAX.filter((s) => !("fd" in s) || !s.fd || fdEnabled).map((s) => (
-          <button key={s.token} type="button" className="group inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground"
-            onClick={() => setText(s.token)} title={`Use ${s.token}`}>
-            <Badge variant="outline" className="font-mono text-[10px] group-hover:bg-accent">{s.token}</Badge>
-            <span>{s.label}</span>
-          </button>
-        ))}
+        {SYNTAX.map((s) => {
+          const needsFd = "fd" in s && s.fd && !fdEnabled
+          return (
+            // One bordered chip per example: the tinted mono segment is the
+            // token, the plain segment is its description. A shared border
+            // keeps the pair together so labels can't be misread as belonging
+            // to the next token.
+            <button
+              key={s.token}
+              type="button"
+              onClick={() => setText(s.token)}
+              title={needsFd ? `Enable CAN FD to send ${s.token}` : `Use ${s.token}`}
+              className={cn(
+                "group inline-flex items-center overflow-hidden rounded-md border border-border/70 transition-colors hover:border-foreground/50 hover:text-foreground",
+                needsFd && "opacity-60",
+              )}
+            >
+              <span className="bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground transition-colors group-hover:bg-accent">{s.token}</span>
+              <span className="px-1.5 py-0.5">{s.label}</span>
+            </button>
+          )
+        })}
         {favorites.length > 0 && (
           <span className="flex items-center gap-1"><Star className="size-3 fill-amber-400 text-amber-400" />{favorites.length} favorite{favorites.length > 1 ? "s" : ""}</span>
         )}
