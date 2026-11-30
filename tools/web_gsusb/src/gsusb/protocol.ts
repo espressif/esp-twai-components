@@ -43,6 +43,8 @@ export const GS_CAN_MODE_HW_TIMESTAMP = 1 << 4
 export const GS_CAN_MODE_PAD_PKTS_TO_MAX_PKT_SIZE = 1 << 7
 export const GS_CAN_MODE_FD = 1 << 8
 export const GS_CAN_MODE_BERR_REPORTING = 1 << 12
+/** Espressif extension (bit 30). Not in the Linux gs_usb mask. Ignore a missing ACK. */
+export const GS_CAN_MODE_PRESUME_ACK = 1 << 30
 
 /** gs_device_bt_const.feature */
 export const GS_CAN_FEATURE_LISTEN_ONLY = 1 << 0
@@ -58,6 +60,8 @@ export const GS_CAN_FEATURE_BT_CONST_EXT = 1 << 10
 export const GS_CAN_FEATURE_TERMINATION = 1 << 11
 export const GS_CAN_FEATURE_BERR_REPORTING = 1 << 12
 export const GS_CAN_FEATURE_GET_STATE = 1 << 13
+/** Same bit as GS_CAN_MODE_PRESUME_ACK. */
+export const GS_CAN_FEATURE_PRESUME_ACK = 1 << 30
 
 /** gs_host_frame.flags */
 export const GS_CAN_FLAG_OVERFLOW = 1 << 0

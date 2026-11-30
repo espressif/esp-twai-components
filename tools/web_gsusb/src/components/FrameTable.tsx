@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown } from "lucide-react"
+import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Copy, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
+import { parseUsbId } from "@/gsusb/device"
 import { frameToCanutils, type FrameKind } from "@/gsusb/parse"
 import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
 import type { FrameRow, Stats } from "@/hooks/useFrameStore"
@@ -34,6 +35,58 @@ export type ColumnWidths = Record<string, number>
 
 export const DEFAULT_WIDTHS: ColumnWidths = Object.fromEntries(COLUMNS.map((c) => [c.key, c.default]))
 
+function usbHex(id: number): string {
+  return id.toString(16).padStart(4, "0")
+}
+
+const UDEV_RELOAD = "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb"
+
+function udevRule(vendorId: number, productId: number): string {
+  return `SUBSYSTEM=="usb", ATTR{idVendor}=="${usbHex(vendorId)}", ATTR{idProduct}=="${usbHex(productId)}", MODE="0660", TAG+="uaccess"`
+}
+
+function LinuxAccess({ customVid, customPid }: { customVid: string; customPid: string }) {
+  const vendorId = parseUsbId(customVid)
+  const productId = parseUsbId(customPid)
+  const pair = vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined
+  return (
+    <>
+      <p>On Linux, <code className="font-mono">open()</code> fails with <span className="text-foreground">Access denied</span> until the logged-in user can read and write the USB device node. Type the menuconfig VID and PID next to Connect. The udev rule uses those values. Save it, reload udev, and replug:</p>
+      {pair ? <CopyLine text={udevRule(pair.vendorId, pair.productId)} /> : <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">Enter a VID and PID to fill the udev rule.</p>}
+      <CopyLine text={UDEV_RELOAD} />
+      <p className="mt-2">candleLight IDs <code className="font-mono">1d50:606f</code> and <code className="font-mono">1209:2323</code> are claimed by the kernel <code className="font-mono">gs_usb</code> driver, so <code className="font-mono">claimInterface()</code> fails with <span className="text-foreground">Unable to claim interface</span> until you run <code className="font-mono">sudo rmmod gs_usb</code>. A custom pair is left free unless it is one of those two.</p>
+    </>
+  )
+}
+
+function CopyLine({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      return
+    }
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
+  }
+  return (
+    <div className="mt-1.5 flex items-stretch gap-1 rounded bg-muted pr-1">
+      <pre className="min-w-0 flex-1 overflow-x-auto px-2 py-1.5 font-mono text-[11px] leading-5 text-foreground">{text}</pre>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="my-0.5 shrink-0"
+        onClick={() => void copy()}
+        aria-label={copied ? "Copied" : "Copy"}
+      >
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </Button>
+    </div>
+  )
+}
+
 interface FrameTableProps {
   /** rows already filtered by the parent */
   rows: FrameRow[]
@@ -44,6 +97,9 @@ interface FrameTableProps {
   paused: boolean
   running: boolean
   connected: boolean
+  /** Hex text from the toolbar. Both must parse before a custom device is offered. */
+  customVid: string
+  customPid: string
   dbcLoaded: boolean
   widths: ColumnWidths
   onWidthsChange: (w: ColumnWidths) => void
@@ -51,10 +107,10 @@ interface FrameTableProps {
 }
 
 export function FrameTable({
-  rows, allRows, stats, onClear, paused, running, connected, dbcLoaded, widths, onWidthsChange, clockOffsetUs,
+  rows, allRows, stats, onClear, paused, running, connected, customVid, customPid, dbcLoaded, widths, onWidthsChange, clockOffsetUs,
 }: FrameTableProps) {
   const [autoScroll, setAutoScroll] = useState(true)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
   const [timeMode, setTimeMode] = useState<TimeMode>("relative")
   const [exportOpen, setExportOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -135,7 +191,7 @@ export function FrameTable({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="capture-surface min-h-0 flex-1 overflow-auto font-mono text-xs">
-        <div style={{ minWidth }}>
+        <div className="min-h-full" style={{ minWidth }}>
           <div className="sticky top-0 z-10 flex items-center gap-3 border-b bg-card px-4 py-2 text-[11px] tracking-wide text-muted-foreground">
             {fixedCols.map((c) => (
               <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
@@ -152,17 +208,20 @@ export function FrameTable({
             <span className="min-w-0 flex-1">Data / Signals</span>
           </div>
           {rows.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
+            <div className="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-8 text-muted-foreground">
               <p className="font-sans text-sm">
                 {allRows.length === 0
                   ? running ? "Waiting for frames…" : "Connect a device and start the channel to see live traffic"
                   : "No frames match the filter"}
               </p>
               {allRows.length === 0 && !running && !connected && (
-                <div className="mt-2 max-w-md rounded-md border bg-card/60 px-4 py-3 font-sans text-xs leading-relaxed">
-                  <p className="mb-1.5 font-medium text-foreground">Before you connect</p>
-                  <p>WebUSB needs a Chromium browser (Chrome / Edge) on <code className="font-mono">https</code> or <code className="font-mono">localhost</code>. No driver or account needed.</p>
-                  <p className="mt-1.5">On Linux the in-kernel <code className="font-mono">gs_usb</code> driver may already own the adapter. Free it with <code className="font-mono">sudo rmmod gs_usb</code>, or unbind that device under <code className="font-mono">/sys/bus/usb/drivers/gs_usb/</code>, then reconnect.</p>
+                <div className="mt-2 w-full max-w-xl rounded-md border bg-card/60 px-4 py-3 font-sans text-xs leading-relaxed">
+                  <div className="mb-3 rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-foreground">
+                    <p className="font-semibold">Chrome or Edge only</p>
+                    <p className="mt-0.5 text-muted-foreground">This page needs WebUSB. Firefox, Safari, and other browsers cannot open the adapter. Use Chrome or Edge on <code className="font-mono">https</code> or <code className="font-mono">localhost</code>.</p>
+                  </div>
+                  <p className="mb-2 font-medium text-foreground">Before you connect</p>
+                  <LinuxAccess customVid={customVid} customPid={customPid} />
                 </div>
               )}
               {allRows.length === 0 && !running && <p className="font-mono text-[11px] opacity-70">candump · one frame per line</p>}
@@ -171,12 +230,17 @@ export function FrameTable({
             <div>
               {rows.map((row) => {
                 const p = row.parsed
-                const isSelected = selected === row.seq
+                const isSelected = expanded.has(row.seq)
                 return (
                   <div key={row.seq}>
                     <button
                       type="button"
-                      onClick={() => setSelected(isSelected ? null : row.seq)}
+                      onClick={() => setExpanded((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(row.seq)) next.delete(row.seq)
+                        else next.add(row.seq)
+                        return next
+                      })}
                       className={cn(
                         "flex w-full items-center gap-3 border-b border-border/40 px-4 py-1 text-left transition-colors hover:bg-accent/60",
                         isSelected && "bg-accent",

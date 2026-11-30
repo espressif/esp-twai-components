@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { SlidersHorizontal, ChevronDown, ChevronUp, Crosshair, RotateCcw, X, Search } from "lucide-react"
+import { SlidersHorizontal, ChevronDown, Crosshair, RotateCcw, X, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -57,13 +57,14 @@ export function FilterBar({
           <TooltipTrigger asChild>
             <Button
               variant={open ? "secondary" : active ? "outline" : "ghost"}
-              size="icon-sm"
+              size="sm"
               onClick={() => setOpen((v) => !v)}
               aria-label="Advanced filter & trigger"
               aria-expanded={open}
-              className={cn(active && "border-primary/40 text-primary")}
+              className={cn("gap-1 px-2", active && "border-primary/40 text-primary")}
             >
               <SlidersHorizontal />
+              <ChevronDown className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-180")} />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Advanced filter, trigger capture</TooltipContent>
@@ -79,11 +80,6 @@ export function FilterBar({
         <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
           {active ? `${matched.toLocaleString()} / ${total.toLocaleString()} frames` : `${total.toLocaleString()} frames`}
         </span>
-        {open && (
-          <Button variant="ghost" size="icon-sm" className="h-8" onClick={() => setOpen(false)} aria-label="Close advanced panel">
-            {open ? <ChevronUp /> : <ChevronDown />}
-          </Button>
-        )}
       </div>
 
       {open && (
