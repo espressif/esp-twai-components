@@ -24,28 +24,37 @@ export function exportFilename(fmt: ExportFormat): string {
   return `capture-${isoStamp()}.${fmt === "candump" ? "log" : fmt}`
 }
 
+/** Frames that never reached the bus (failed/rejected host TX, echoed with
+ *  GS_CAN_FLAG_TX_FAILED) are excluded from the bus-record formats: candump,
+ *  ASC and BLF record what was observed on the wire, and a native one-shot
+ *  failure would not appear there either. CSV keeps them, tagged in the
+ *  Result column, so the debugging information is not lost. */
+function onBusRows(rows: FrameRow[]): FrameRow[] {
+  return rows.filter((r) => !r.txFailed)
+}
+
 /** Text exporters take the wall-clock time of the first frame as t=0. */
 export function exportText(rows: FrameRow[], fmt: "candump" | "csv" | "asc", baseTs: number): string {
   switch (fmt) {
     case "candump":
-      return toCandump(rows, baseTs)
+      return toCandump(onBusRows(rows), baseTs)
     case "csv":
       return toCsv(rows)
     case "asc":
-      return toAsc(rows, baseTs)
+      return toAsc(onBusRows(rows), baseTs)
   }
 }
 
 /** `(<seconds>) <channel> <ID>#<DATA>` — the exact `candump -L` log form. */
 function toCandump(rows: FrameRow[], baseTs: number): string {
   return rows
-    .map((r) => `(${(Math.max(0, r.wallTime - baseTs) / 1000).toFixed(6)}) can0 ${frameToCanutils(r.parsed)}`)
+    .map((r) => `(${(Math.max(0, r.wallTime - baseTs) / 1000).toFixed(6)}) can${r.channel} ${frameToCanutils(r.parsed)}`)
     .join("\n")
 }
 
 function toCsv(rows: FrameRow[]): string {
   const esc = (s: string) => `"${s.replace(/"/g, '""')}"`
-  const lines = ["Time,Direction,Type,ID,DLC,Data,Frame Name,Signals"]
+  const lines = ["Time,Direction,Result,Type,ID,DLC,Data,Frame Name,Signals"]
   for (const r of rows) {
     const p = r.parsed
     const name = r.messageName ?? ""
@@ -54,6 +63,7 @@ function toCsv(rows: FrameRow[]): string {
       [
         formatTimestamp(r.wallTime),
         r.isEcho ? "TX" : "RX",
+        r.isEcho ? (r.txFailed ? "failed" : "sent") : "",
         p.kind,
         `0x${p.idText}`,
         String(p.dlc),
@@ -84,8 +94,9 @@ function toAsc(rows: FrameRow[], baseTs: number): string {
   for (const r of rows) {
     const rel = Math.max(0, r.wallTime - baseTs) / 1000
     const p = r.parsed
+    const ch = r.channel + 1 // ASC channels are 1-based
     if (p.isError) {
-      out.push(line(rel, "1  ErrorFrame"))
+      out.push(line(rel, `${ch}  ErrorFrame`))
       continue
     }
     const id = p.isExtended ? `${p.idText}x` : p.idText
@@ -100,12 +111,12 @@ function toAsc(rows: FrameRow[], baseTs: number): string {
       out.push(
         line(
           rel,
-          `CANFD   1 ${dir.padEnd(4)} ${id.padStart(8)}  ${"".padStart(32)} ${p.brs ? 1 : 0} ${p.esi ? 1 : 0} ${p.dlc.toString(16)} ${String(byteLen).padStart(2)} ${data} ${"0".padStart(8)} ${"0".padStart(4)} ${flags.toString(16).toUpperCase().padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)}`,
+          `CANFD   ${ch} ${dir.padEnd(4)} ${id.padStart(8)}  ${"".padStart(32)} ${p.brs ? 1 : 0} ${p.esi ? 1 : 0} ${p.dlc.toString(16)} ${String(byteLen).padStart(2)} ${data} ${"0".padStart(8)} ${"0".padStart(4)} ${flags.toString(16).toUpperCase().padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)} ${"0".padStart(8)}`,
         ),
       )
     } else {
       const dtype = p.isRtr ? `r ${p.dlc.toString(16)}` : `d ${Math.min(p.dlc, 8).toString(16)}`
-      out.push(line(rel, `  1  ${id.padEnd(15)} ${dir.padEnd(4)} ${dtype} ${data}`))
+      out.push(line(rel, `  ${ch}  ${id.padEnd(15)} ${dir.padEnd(4)} ${dtype} ${data}`))
     }
   }
   out.push("End TriggerBlock")
@@ -173,6 +184,7 @@ function objectHeader(objSize: number, objType: number, timestampNs: bigint): Ui
 /** One CAN frame object: classic (16B body), FD (84B) or error (32B). */
 function blfObject(row: FrameRow, relNs: bigint): Uint8Array {
   const p = row.parsed
+  const ch = row.channel + 1 // BLF channels are 1-based
   const arbId = ((p.isExtended ? CAN_MSG_EXT : 0) | (parseInt(p.idText, 16) & 0x1fffffff)) >>> 0
   const dataBytes = (p.dataText.match(/../g) ?? []).map((h) => parseInt(h, 16))
   let body: Uint8Array
@@ -182,7 +194,7 @@ function blfObject(row: FrameRow, relNs: bigint): Uint8Array {
     // CAN_ERROR_EXT <HHLBBBxLLH2x8s> = 32 bytes
     body = new Uint8Array(32)
     const v = new DataView(body.buffer)
-    v.setUint16(0, 1, true) // channel
+    v.setUint16(0, ch, true) // channel, 1-based
     v.setUint16(2, 32, true) // length
     v.setUint8(10, p.dlc) // dlc
     v.setUint32(16, arbId, true)
@@ -191,7 +203,7 @@ function blfObject(row: FrameRow, relNs: bigint): Uint8Array {
     // CAN_FD_MSG <HBBLLBBB5x64s> = 84 bytes; 64-byte data field at offset 20.
     body = new Uint8Array(84)
     const v = new DataView(body.buffer)
-    v.setUint16(0, 1, true) // channel
+    v.setUint16(0, ch, true) // channel, 1-based
     v.setUint8(2, (p.isRtr ? REMOTE_FLAG : 0) | (row.isEcho ? BLF_DIR_TX : 0))
     v.setUint8(3, p.dlc) // DLC code
     v.setUint32(4, arbId, true)
@@ -203,7 +215,7 @@ function blfObject(row: FrameRow, relNs: bigint): Uint8Array {
     // CAN_MSG <HBBL8s> = 16 bytes; 8-byte data field at offset 8.
     body = new Uint8Array(16)
     const v = new DataView(body.buffer)
-    v.setUint16(0, 1, true) // channel
+    v.setUint16(0, ch, true) // channel, 1-based
     v.setUint8(2, (p.isRtr ? REMOTE_FLAG : 0) | (row.isEcho ? BLF_DIR_TX : 0))
     v.setUint8(3, Math.min(p.dlc, 8))
     v.setUint32(4, arbId, true)
@@ -217,7 +229,8 @@ function blfObject(row: FrameRow, relNs: bigint): Uint8Array {
 
 /** Produce a complete .blf file. Header size/count fields are filled last. */
 export function exportBlf(rows: FrameRow[], baseTs: number): Uint8Array {
-  const objects = rows.map((r) => blfObject(r, BigInt(Math.round(Math.max(0, r.wallTime - baseTs) * 1e6))))
+  const busRows = onBusRows(rows)
+  const objects = busRows.map((r) => blfObject(r, BigInt(Math.round(Math.max(0, r.wallTime - baseTs) * 1e6))))
   const payload = concat(objects)
 
   // FILE_HEADER <4sLBBBBBBBBQQLL8H8H> = 72 bytes, padded to 144.
@@ -233,9 +246,9 @@ export function exportBlf(rows: FrameRow[], baseTs: number): Uint8Array {
   hv.setUint8(13, 6) // minor
   hv.setUint8(14, 8) // build
   hv.setUint8(15, 1) // patch
-  if (rows.length) {
+  if (busRows.length) {
     header.set(blfSystemTime(baseTs), 40)
-    header.set(blfSystemTime(rows[rows.length - 1].wallTime), 56)
+    header.set(blfSystemTime(busRows[busRows.length - 1].wallTime), 56)
   }
 
   // LOG_CONTAINER object: base header (16) + container header <H6xL4x> (16)
@@ -256,7 +269,7 @@ export function exportBlf(rows: FrameRow[], baseTs: number): Uint8Array {
   const fv = new DataView(file.buffer)
   fv.setBigUint64(16, BigInt(file.length), true) // file size
   fv.setBigUint64(24, BigInt(file.length), true) // uncompressed size (no compression)
-  fv.setUint32(32, rows.length, true) // object count
-  fv.setUint32(36, rows.length, true) // objects read
+  fv.setUint32(32, busRows.length, true) // object count
+  fv.setUint32(36, busRows.length, true) // objects read
   return file
 }

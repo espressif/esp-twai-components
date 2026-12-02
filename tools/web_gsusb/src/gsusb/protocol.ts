@@ -68,6 +68,13 @@ export const GS_CAN_FLAG_OVERFLOW = 1 << 0
 export const GS_CAN_FLAG_FD = 1 << 1
 export const GS_CAN_FLAG_BRS = 1 << 2
 export const GS_CAN_FLAG_ESI = 1 << 3
+/** Espressif adapter extension (device -> host, echo frames only): the echoed
+ *  frame did not reach the bus - the adapter driver rejected it, or the
+ *  controller finished the attempt without success. The wire field is one byte;
+ *  bits 0-3 are all the Linux gs_usb driver knows (its echo path ignores flags
+ *  entirely), so the extra bit is harmless there, and the top bit stays clear
+ *  of any future sequential upstream assignment. */
+export const GS_CAN_FLAG_TX_FAILED = 1 << 7
 
 // ---------------------------------------------------------------------------
 // SocketCAN can_id flag bits

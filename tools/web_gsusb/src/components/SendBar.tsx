@@ -18,7 +18,11 @@ export interface SendHistoryEntry {
 
 interface SendBarProps {
   fdEnabled: boolean
+  /** why FD syntax is unavailable, e.g. the adapter has no FD support */
+  fdHint?: string
   disabled: boolean
+  /** short notice shown next to the syntax chips, e.g. why sending is blocked */
+  hint?: string
   /** lines = one or more cansend expressions (a sequence when > 1) */
   onSend: (lines: string[], count: number, intervalMs: number, signal: AbortSignal) => Promise<SendResult>
   history: SendHistoryEntry[]
@@ -36,7 +40,7 @@ const SYNTAX = [
 const MAX_HISTORY = 30
 
 /** cansend-style composer with history, favorites and multi-frame sequences. */
-export function SendBar({ fdEnabled, disabled, onSend, history, onHistoryChange }: SendBarProps) {
+export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, history, onHistoryChange }: SendBarProps) {
   const [text, setText] = useState("123#DEADBEEF")
   const [sequenceMode, setSequenceMode] = useState(false)
   const [repeat, setRepeat] = useState("1")
@@ -190,7 +194,7 @@ export function SendBar({ fdEnabled, disabled, onSend, history, onHistoryChange 
               key={s.token}
               type="button"
               onClick={() => setText(s.token)}
-              title={needsFd ? `Enable CAN FD to send ${s.token}` : `Use ${s.token}`}
+              title={needsFd ? (fdHint ?? `Enable CAN FD to send ${s.token}`) : `Use ${s.token}`}
               className={cn(
                 "group inline-flex items-center overflow-hidden rounded-md border border-border/70 transition-colors hover:border-foreground/50 hover:text-foreground",
                 needsFd && "opacity-60",
@@ -203,6 +207,9 @@ export function SendBar({ fdEnabled, disabled, onSend, history, onHistoryChange 
         })}
         {favorites.length > 0 && (
           <span className="flex items-center gap-1"><Star className="size-3 fill-amber-400 text-amber-400" />{favorites.length} favorite{favorites.length > 1 ? "s" : ""}</span>
+        )}
+        {hint && (
+          <span className="font-medium text-destructive">{hint}</span>
         )}
         {sending && (
           <span className="ml-auto font-mono text-muted-foreground"><LoaderCircle className="mr-1 inline size-3 animate-spin" />Sending {sent}…</span>

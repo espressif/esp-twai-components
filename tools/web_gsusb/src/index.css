@@ -127,14 +127,14 @@
   :root {
     --app-canvas: oklch(0.978 0.002 250);
     --capture-surface: oklch(0.988 0.001 250);
-    --direction-rx: oklch(0.52 0.13 155);
-    --direction-tx: oklch(0.55 0.14 250);
+    --direction-rx: oklch(0.52 0.13 250);
+    --direction-tx: oklch(0.55 0.14 155);
   }
   .dark {
     --app-canvas: oklch(0.17 0.002 250);
     --capture-surface: oklch(0.155 0.001 250);
-    --direction-rx: oklch(0.72 0.14 155);
-    --direction-tx: oklch(0.72 0.13 250);
+    --direction-rx: oklch(0.72 0.14 250);
+    --direction-tx: oklch(0.72 0.13 155);
   }
 }
 
