@@ -28,8 +28,11 @@ export function download(filename: string, content: BlobPart, mime = "text/plain
 
 /** Relative time since the first frame, `s.ffffff` (6 fractional digits). */
 export function formatRelative(ms: number): string {
-  const totalUs = Math.round(ms * 1000)
+  // Split sign before flooring: Math.floor()/`%` on negatives would render
+  // -1.5 s as "-2.-500000" (floor toward -inf plus sign kept by remainder).
+  const neg = ms < 0
+  const totalUs = Math.round(Math.abs(ms) * 1000)
   const s = Math.floor(totalUs / 1_000_000)
   const us = totalUs % 1_000_000
-  return `${s}.${us.toString().padStart(6, "0")}`
+  return `${neg ? "-" : ""}${s}.${us.toString().padStart(6, "0")}`
 }

@@ -24,6 +24,7 @@ export type TimeMode = "relative" | "wall" | "device"
 export const COLUMNS = [
   { key: "chev", default: 16, label: "" },
   { key: "time", default: 104, label: "Time" },
+  { key: "dt", default: 72, label: "Δt" },
   { key: "dir", default: 28, label: "Dir" },
   { key: "type", default: 68, label: "Type" },
   { key: "id", default: 76, label: "ID" },
@@ -116,21 +117,40 @@ export function FrameTable({
   const scrollRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
 
-  const firstWall = stats.firstWallTime
-  const firstHw = stats.firstHwTimestampUs
+  const anchorWall = stats.anchorWallTime
+  const anchorHw = stats.anchorHwTimestampUs
   const showName = dbcLoaded
 
   const timeText = (row: FrameRow): string => {
     if (timeMode === "relative") {
-      if (row.hwTimestampUs !== undefined && firstHw !== undefined) {
-        return formatRelative((row.hwTimestampUs - firstHw) / 1000)
+      if (row.hwTimestampUs !== undefined && anchorHw !== undefined) {
+        return formatRelative((row.hwTimestampUs - anchorHw) / 1000)
       }
-      return formatRelative(row.wallTime - (firstWall ?? row.wallTime))
+      return formatRelative(row.wallTime - (anchorWall ?? row.wallTime))
     }
     if (timeMode === "device") {
       return row.hwTimestampUs !== undefined ? `${row.hwTimestampUs} µs` : formatTimestamp(row.wallTime)
     }
     return formatTimestamp(row.wallTime)
+  }
+
+  // Interframe time, like CANoe's interframe column: distance to the previous
+  // row in the displayed (filtered) list. Device µs when both rows carry it
+  // (sub-millisecond precision), wall clock otherwise.
+  const deltaMs = (cur: FrameRow, prev: FrameRow | undefined): number | undefined => {
+    if (!prev) return undefined
+    if (cur.hwTimestampUs !== undefined && prev.hwTimestampUs !== undefined) {
+      return (cur.hwTimestampUs - prev.hwTimestampUs) / 1000
+    }
+    return cur.wallTime - prev.wallTime
+  }
+  const deltaText = (ms: number | undefined): string => {
+    if (ms === undefined) return "—"
+    const sign = ms < 0 ? "−" : "+"
+    const a = Math.abs(ms)
+    if (a < 1) return `${sign}${(a * 1000).toFixed(0)} µs`
+    if (a < 1000) return `${sign}${a.toFixed(2)} ms`
+    return `${sign}${(a / 1000).toFixed(2)} s`
   }
 
   useEffect(() => {
@@ -228,9 +248,10 @@ export function FrameTable({
             </div>
           ) : (
             <div>
-              {rows.map((row) => {
+              {rows.map((row, idx) => {
                 const p = row.parsed
                 const isSelected = expanded.has(row.seq)
+                const dt = deltaText(deltaMs(row, idx > 0 ? rows[idx - 1] : undefined))
                 return (
                   <div key={row.seq}>
                     <button
@@ -245,14 +266,16 @@ export function FrameTable({
                         "flex w-full items-center gap-3 border-b border-border/40 px-4 py-1 text-left transition-colors hover:bg-accent/60",
                         isSelected && "bg-accent",
                         p.isError && "bg-destructive/5",
+                        row.txFailed && "bg-destructive/5",
                       )}
                     >
                       <span className="flex shrink-0 justify-center" style={{ width: w("chev") }}>
                         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", isSelected && "rotate-90")} />
                       </span>
                       <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("time") }}>{timeText(row)}</span>
-                      <span className={cn("shrink-0 text-center font-semibold", row.isEcho ? "text-tx" : "text-rx")} style={{ width: w("dir") }}>
-                        {row.isEcho ? "TX" : "RX"}
+                      <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("dt") }} title="Interframe time: distance to the previous displayed frame">{dt}</span>
+                      <span className={cn("shrink-0 text-center font-semibold", row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx")} style={{ width: w("dir") }} title={row.txFailed ? "TX failed: frame did not reach the bus" : undefined}>
+                        {row.isEcho ? (row.txFailed ? "TX✗" : "TX") : "RX"}
                       </span>
                       <span className="shrink-0" style={{ width: w("type") }}>
                         <span className={cn("inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", KIND_STYLE[p.kind])}>{p.kind}</span>
@@ -379,11 +402,13 @@ function FrameDetail({ row, timeText, clockOffsetUs }: { row: FrameRow; timeText
         <dt className="text-muted-foreground">DLC</dt>
         <dd>{p.dlc} ({bytes.length} bytes)</dd>
         <dt className="text-muted-foreground">Direction</dt>
-        <dd className={row.isEcho ? "text-tx" : "text-rx"}>{row.isEcho ? "TX echo" : "RX"}</dd>
+        <dd className={row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx"}>
+          {row.isEcho ? (row.txFailed ? "TX echo — send failed, frame did not reach the bus" : "TX echo") : "RX"}
+        </dd>
         <dt className="text-muted-foreground">Timestamp</dt>
         <dd>{timeText}{clockOffsetUs !== undefined && row.hwTimestampUs !== undefined ? ` · host-aligned ${new Date((clockOffsetUs + row.hwTimestampUs) / 1000).toISOString()}` : ""}</dd>
         <dt className="text-muted-foreground">Flags</dt>
-        <dd>{[p.esi && "ESI", p.overflow && "OVERFLOW"].filter(Boolean).join(", ") || "—"}</dd>
+        <dd>{[p.esi && "ESI", p.overflow && "OVERFLOW", row.txFailed && "TX FAILED"].filter(Boolean).join(", ") || "—"}</dd>
         <dt className="text-muted-foreground">candump</dt>
         <dd className="truncate">{frameToCanutils(p)}</dd>
       </dl>

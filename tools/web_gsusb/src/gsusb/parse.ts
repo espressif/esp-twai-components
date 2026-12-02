@@ -26,6 +26,7 @@ import {
   GS_CAN_FLAG_ESI,
   GS_CAN_FLAG_FD,
   GS_CAN_FLAG_OVERFLOW,
+  GS_CAN_FLAG_TX_FAILED,
 } from "./protocol"
 
 export type FrameKind = "STD" | "EXT" | "FD" | "FD-BRS" | "RTR" | "ERR"
@@ -40,6 +41,8 @@ export interface ParsedFrame {
   brs: boolean
   esi: boolean
   overflow: boolean
+  /** Espressif adapter echo extension: echoed TX frame did not reach the bus */
+  txFailed: boolean
   /** payload hex, uppercase, no separators */
   dataText: string
   /** DLC code as carried on the wire (0-15) */
@@ -69,6 +72,7 @@ export function describeFrame(
   const brs = (flags & GS_CAN_FLAG_BRS) !== 0
   const esi = (flags & GS_CAN_FLAG_ESI) !== 0
   const overflow = (flags & GS_CAN_FLAG_OVERFLOW) !== 0
+  const txFailed = (flags & GS_CAN_FLAG_TX_FAILED) !== 0
   const idValue = canId & (isExtended ? 0x1fffffff : 0x7ff)
   const idText = hex(idValue, isExtended ? 8 : 3)
 
@@ -104,7 +108,7 @@ export function describeFrame(
   const errorCanIdText = isError ? hex((canId & CAN_ERR_MASK) | CAN_ERR_FLAG, 8) : undefined
   const errorDataText = isError ? Array.from(data.subarray(0, dlcLen)).map((b) => hex(b, 2)).join("") : undefined
 
-  return { idText, isExtended, isRtr, isError, isFd, brs, esi, overflow, dataText, dlc, errorText, errorCanIdText, errorDataText, kind }
+  return { idText, isExtended, isRtr, isError, isFd, brs, esi, overflow, txFailed, dataText, dlc, errorText, errorCanIdText, errorDataText, kind }
 }
 
 /** candump-like one-line text: `123#DEADBEEF` / `123##1DEADBEEF` / `123#R8` */

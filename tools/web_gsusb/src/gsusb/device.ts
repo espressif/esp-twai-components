@@ -31,6 +31,22 @@ const MAX_BITRATE_ERROR = 0.01
 const SAMPLE_POINT_MIN = 70
 const SAMPLE_POINT_MAX = 90
 
+/** IN-stream reassembly state owned by one read loop / configuration. */
+interface ReadSession {
+  /** wire frame stride in bytes, including the 4-byte timestamp when enabled */
+  frameSize: number
+  fdMode: boolean
+  hwTs: boolean
+  /** trailing bytes of an incomplete frame, prepended to the next read */
+  carry: Uint8Array
+}
+
+/** A pre-anchor chunk tagged with the framing it was received under. */
+interface PendingChunk {
+  bytes: Uint8Array
+  session: ReadSession
+}
+
 /**
  * Read a run of little-endian u32s from a DataView. Unlike slicing the backing
  * ArrayBuffer this stays correct when the view has a non-zero byteOffset.
@@ -90,6 +106,11 @@ export interface OpenOptions {
   tripleSample?: boolean
   /** request hardware timestamps from the device */
   hwTimestamp?: boolean
+  /**
+   * Called once the channel is up and the start-time anchor is known,
+   * before any frame is delivered to listeners.
+   */
+  onStarted?: (anchor: { timestampUs?: number; wallTime: number }) => void
 }
 
 export interface GsFrameEvent {
@@ -137,6 +158,23 @@ export class GsUsbDevice {
   private running = false
   private activeChannel = 0
   private seq = 0
+  /** Device clock reading (µs) taken at channel start; anchor for relative time. */
+  startTimestampUs: number | undefined
+  /** Wall clock (ms) taken at channel start; anchor when a device has no HW timestamps. */
+  startWallTime: number | undefined
+  /**
+   * Reassembly state of the running session. A read loop captures its session
+   * and only ever parses with that snapshot. A transfer completing after a
+   * restart is discarded: it can carry pre-restart bytes, and an equal frame
+   * size does not prove which session produced them.
+   */
+  private session: ReadSession | null = null
+  /**
+   * Chunks that arrived after the channel was marked running but before the
+   * start anchor was published. Each chunk keeps its owning session so a
+   * delayed flush cannot re-slice pre-anchor bytes with another stride.
+   */
+  private preAnchor: PendingChunk[] | null = null
   /** host epoch µs - device µs, from the TIMESTAMP bReq alignment at start */
   private clockOffsetUs: number | undefined
   /** The device's 32-bit µs counter wraps about every 71.6 minutes. */
@@ -254,6 +292,7 @@ export class GsUsbDevice {
   async disconnect(): Promise<void> {
     this.generation++ // invalidate any in-flight read loop even if it is parked in transferIn
     this.stopping = true
+    this.preAnchor = null
     try {
       // A hot-unplugged device can no longer answer MODE RESET; ignore that
       // failure and always release the handle.
@@ -299,18 +338,26 @@ export class GsUsbDevice {
    * Read the device's SOF µs counter (GS_USB_BREQ_TIMESTAMP). This is the same
    * clock that tags RX frames, so combining it with a host timestamp aligns
    * the two domains. Best-effort: devices without the request simply skip it.
+   *
+   * `gen` binds the reading to the session that requested it. A newer
+   * start()/stop() resets the timestamp epoch and the session anchor while this
+   * control transfer is in flight; publishing a superseded reading would
+   * overwrite the new session's clock offset and relative-time anchor.
    */
-  async alignClock(): Promise<number | undefined> {
+  async alignClock(gen = this.generation): Promise<number | undefined> {
     try {
       const t0 = Date.now() * 1000
       const buf = await this.controlIn(GS_USB_BREQ.TIMESTAMP, 4, this.activeChannel)
+      if (gen !== this.generation) return undefined
       const deviceUs = this.extendTimestamp(buf.getUint32(0, true))
       const t1 = Date.now() * 1000
       // Midpoint of the control transfer minimises the round-trip error.
       this.clockOffsetUs = Math.round((t0 + t1) / 2) - deviceUs
+      // The device clock reading at channel start, for capture-time anchoring.
+      this.startTimestampUs = deviceUs
       return this.clockOffsetUs
     } catch {
-      this.clockOffsetUs = undefined
+      if (gen === this.generation) this.clockOffsetUs = undefined
       return undefined
     }
   }
@@ -333,9 +380,14 @@ export class GsUsbDevice {
   // -------------------------------------------------------------------------
   // Channel start / stop
   // -------------------------------------------------------------------------
-  async start(opts: OpenOptions): Promise<void> {
+  /** Returns true only when this call committed the channel; superseded setup resolves false. */
+  async start(opts: OpenOptions): Promise<boolean> {
     const ch = opts.channel ?? 0
     if (ch < 0 || ch > this.icount) throw new Error(`Channel ${ch} is out of range (device has ${this.icount + 1})`)
+    // Claim the session before the first await: stop() can otherwise run
+    // during setup, after which this start would allocate a newer generation
+    // and resurrect a start that had already been superseded.
+    const gen = ++this.generation
     this.activeChannel = ch
     await this.controlOut(
       GS_USB_BREQ.SET_BITTIMING,
@@ -343,6 +395,7 @@ export class GsUsbDevice {
       this.encodeTiming(this.computeTiming(this.btConst, opts.bitrate, false)),
       ch,
     )
+    if (gen !== this.generation) return false
 
     const fd = opts.fd && this.fdCapable
     if (fd && opts.dataBitrate) {
@@ -352,6 +405,7 @@ export class GsUsbDevice {
         this.encodeTiming(this.computeTiming(this.btConst, opts.dataBitrate, true)),
         ch,
       )
+      if (gen !== this.generation) return false
     }
 
     // Only ask for hardware timestamps when the adapter advertises support;
@@ -368,32 +422,67 @@ export class GsUsbDevice {
     if (opts.tripleSample) flags |= GS_CAN_MODE_TRIPLE_SAMPLE
     if (hwTimestamp) flags |= GS_CAN_MODE_HW_TIMESTAMP
 
-    const gen = ++this.generation // supersede any previous loop before this one starts
+    if (gen !== this.generation) return false
     this.modeFlags = flags
     await this.controlOut(GS_USB_BREQ.MODE, 8, this.encodeMode(GS_CAN_MODE.START, flags), ch)
+    // A newer start()/stop() may have won while MODE START was in flight. Do
+    // not overwrite its session, anchor or stopping state with this one.
+    if (gen !== this.generation) return false
     this.running = true
-    this.stopping = false
     this.seq = 0
     this.tsEpoch = 0
     this.prevRawTs = undefined
     this.clockOffsetUs = undefined
+    this.session = {
+      fdMode: fd,
+      hwTs: hwTimestamp,
+      frameSize: (fd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE) + (hwTimestamp ? 4 : 0),
+      carry: new Uint8Array(0),
+    }
+    this.startTimestampUs = undefined
+    const wallTime = Date.now()
+    this.startWallTime = wallTime
+    // Hold frame delivery across the clock-sync await. A superseded IN
+    // transfer can complete in that gap, and its echo must not become the
+    // relative-time anchor ahead of the channel-start timestamp.
+    this.preAnchor = []
+    this.stopping = false
     this.reportReadError(undefined)
     // Hardware clock alignment (GS_USB_BREQ_TIMESTAMP) — best effort, must not
     // block capture if a firmware does not implement the request.
-    if (hwTimestamp) await this.alignClock()
+    if (hwTimestamp) await this.alignClock(gen)
+    // disconnect() or a newer start() won the race during clock sync. A
+    // superseded start must not consume or clear a newer session's queue.
+    if (this.stopping || gen !== this.generation || !this.session) return false
+    const buffered = this.preAnchor ?? []
+    this.preAnchor = null
+    try {
+      opts.onStarted?.({ timestampUs: this.startTimestampUs, wallTime })
+    } catch {
+      /* a listener error must not skip the read loop */
+    }
+    for (const chunk of buffered) this.dispatchBytes(chunk.bytes, chunk.session)
     void this.readLoop(gen)
+    return true
   }
 
-  async stop(): Promise<void> {
-    this.generation++
+  /** Returns true only when this call was the operation that stopped the channel. */
+  async stop(): Promise<boolean> {
+    const gen = ++this.generation
     this.stopping = true
+    this.preAnchor = null
     try {
       await this.controlOut(GS_USB_BREQ.MODE, 8, this.encodeMode(GS_CAN_MODE.RESET, 0), this.activeChannel)
     } finally {
-      this.running = false
-      this.modeFlags = 0
-      this.reportReadError(undefined)
+      // A newer start() may have won while RESET was in flight; its state must
+      // not be cleared by this superseded stop.
+      if (gen === this.generation) {
+        this.running = false
+        this.modeFlags = 0
+        this.reportReadError(undefined)
+      }
     }
+    return gen === this.generation
   }
 
   async readErrorState(): Promise<{ state: number; rxerr: number; txerr: number }> {
@@ -462,9 +551,9 @@ export class GsUsbDevice {
 
   private async readLoop(gen: number): Promise<void> {
     if (gen !== this.generation) return
-    const hwTs = (this.modeFlags & GS_CAN_MODE_HW_TIMESTAMP) !== 0
-    const fdMode = (this.modeFlags & GS_CAN_MODE_FD) !== 0
-    const frameSize = (fdMode ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE) + (hwTs ? 4 : 0)
+    const session = this.session
+    if (!session) return
+    const frameSize = session.frameSize
     // Read in large chunks and slice frames out of the byte stream, like the
     // Linux gs_usb driver's big URBs. The device sends frames as a continuous
     // stream and may coalesce a frame tail with the next frame's head into one
@@ -473,16 +562,17 @@ export class GsUsbDevice {
     // A multiple of the packet size always has room for any packet.
     const mps = this.endpointIn.packetSize || 64
     const readSize = Math.ceil((frameSize * 8) / mps) * mps
-    // Carry-over is local to this loop. A superseded loop must never share it
-    // with a newer one (which may use a different frame stride after reconfig).
-    let carry: Uint8Array = new Uint8Array(0)
     let backoffMs = 200
     while (!this.stopping && this.running && gen === this.generation) {
       try {
         const result = await this.usbDevice.transferIn(this.endpointIn.endpointNumber, readSize)
-        // stop()/start() may have superseded this loop while we were parked in
-        // transferIn. That transfer's data belongs to the old configuration —
-        // drop it and let the current loop own the endpoint exclusively.
+        // stop()/start() may have superseded this loop while it was parked in
+        // transferIn. That completion can carry pre-restart bytes, and even a
+        // matching frameSize does not prove the bytes belong to this session:
+        // replaying them would duplicate stale rows or append them to the new
+        // capture. Drop the transfer entirely; WebUSB cannot cancel it, and
+        // the device clears its IN FIFO at MODE START so the next read is
+        // aligned with the new session.
         if (gen !== this.generation || this.stopping) return
         if (result.status === "stall") {
           await this.usbDevice.clearHalt("in", this.endpointIn.endpointNumber)
@@ -491,17 +581,7 @@ export class GsUsbDevice {
         if (result.status !== "ok" || !result.data || result.data.byteLength === 0) continue
         this.reportReadError(undefined)
         backoffMs = 200
-        // Concatenate with any tail left over from a previous transfer so a
-        // frame split across USB packets is reassembled instead of dropped.
-        const chunk = new Uint8Array(result.data.byteLength)
-        chunk.set(new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength))
-        let bytes = chunk
-        if (carry.length) {
-          bytes = new Uint8Array(carry.length + chunk.length)
-          bytes.set(carry, 0)
-          bytes.set(chunk, carry.length)
-        }
-        carry = this.dispatchFrames(bytes, frameSize, fdMode, hwTs)
+        this.dispatchBytes(this.copyData(result.data), session)
       } catch (e) {
         if (this.stopping || gen !== this.generation) return
         const reason = e instanceof Error ? e.message : String(e)
@@ -512,6 +592,30 @@ export class GsUsbDevice {
         backoffMs = Math.min(backoffMs * 2, 2000)
       }
     }
+  }
+
+  /** Copy a USB transfer result out of its (possibly shared) buffer. */
+  private copyData(data: DataView): Uint8Array {
+    const out = new Uint8Array(data.byteLength)
+    out.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+    return out
+  }
+
+  /** Append one completed USB read to the reassembly stream of the session
+   * that issued it. The owner travels with the bytes through the pre-anchor
+   * buffer so a delayed flush cannot re-slice them with a different stride. */
+  private dispatchBytes(bytes: Uint8Array, session: ReadSession): void {
+    if (this.preAnchor) {
+      this.preAnchor.push({ bytes, session })
+      return
+    }
+    let b = bytes
+    if (session.carry.length) {
+      b = new Uint8Array(session.carry.length + bytes.length)
+      b.set(session.carry, 0)
+      b.set(bytes, session.carry.length)
+    }
+    session.carry = this.dispatchFrames(b, session.frameSize, session.fdMode, session.hwTs)
   }
 
   /**

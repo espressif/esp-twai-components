@@ -88,7 +88,7 @@ export default function App() {
     }
   }, [dbcText])
 
-  const { rows, stats, triggerState, push, clear, setPaused: setFramePaused, armTrigger } = useFrameStore({
+  const { rows, stats, triggerState, push, clear, seedAnchor, setPaused: setFramePaused, armTrigger } = useFrameStore({
     trigger, dbc, config,
   })
 
@@ -139,8 +139,9 @@ export default function App() {
     setRunning(false)
     setDeviceInfo(null)
     setClockOffsetUs(undefined)
-    // A new session must not inherit the previous adapter's capture/stats.
-    clear()
+    // A new session must not inherit the previous adapter's capture/stats or
+    // channel-start anchor (a plain Clear keeps the latter).
+    clear(false)
   }, [clear])
 
   const handleConnect = useCallback(async () => {
@@ -166,9 +167,18 @@ export default function App() {
         fclkCan: dev.btConst.fclkCan,
       })
       setConnected(true)
-      await dev.start(startOptions(dev))
-      setRunning(true)
-      setClockOffsetUs(dev.clockOffset)
+      const started = await dev.start({
+        ...startOptions(dev),
+        // Runs inside start(), before any frame is delivered. Seeding after
+        // the await loses the race to a fast first echo.
+        onStarted: ({ timestampUs, wallTime }) => seedAnchor(timestampUs, wallTime),
+      })
+      // A superseded start resolves without starting a channel; only the
+      // committed session may drive the UI state.
+      if (started) {
+        setRunning(true)
+        setClockOffsetUs(dev.clockOffset)
+      }
     } catch (e) {
       if (dev) await dev.disconnect().catch(() => {})
       setError(e instanceof Error ? (e.name === "NotFoundError" ? "No device selected" : e.message) : String(e))
@@ -176,7 +186,7 @@ export default function App() {
     } finally {
       setBusy(false)
     }
-  }, [customUsbId.vid, customUsbId.pid, frameListener, startOptions, resetConnectionState])
+  }, [customUsbId.vid, customUsbId.pid, frameListener, startOptions, resetConnectionState, seedAnchor])
 
   const handleDisconnect = useCallback(async () => {
     setBusy(true)
@@ -211,23 +221,30 @@ export default function App() {
     setBusy(true)
     setError(null)
     try {
-      await dev.start(startOptions(dev))
-      setRunning(true)
-      setClockOffsetUs(dev.clockOffset)
+      const started = await dev.start({
+        ...startOptions(dev),
+        onStarted: ({ timestampUs, wallTime }) => seedAnchor(timestampUs, wallTime),
+      })
+      if (started) {
+        setRunning(true)
+        setClockOffsetUs(dev.clockOffset)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
-  }, [startOptions])
+  }, [startOptions, seedAnchor])
 
   const handleStop = useCallback(async () => {
     const dev = deviceRef.current
     if (!dev) return
     setBusy(true)
     try {
-      await dev.stop()
-      setRunning(false)
+      const stopped = await dev.stop()
+      // A newer start may have won while RESET was in flight; the device is
+      // still running then, so leave the UI state alone.
+      if (stopped) setRunning(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -303,6 +320,16 @@ export default function App() {
 
   const panelClass = "flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4"
   const panelProps = { info: deviceInfo, running, getErrorState, stats }
+  // Persisted listen-only is masked by the connected adapter, same as MODE
+  // START. An unsupported checkbox stays visually off but the saved flag can
+  // still be true; the composer has to follow the flag that was actually sent.
+  const listenOnlyActive = config.listenOnly && ((deviceInfo?.features ?? 0) & GS_CAN_FEATURE_LISTEN_ONLY) !== 0
+  // Same masking for CAN FD: startOptions() drops the FD mode when the adapter
+  // does not advertise it, so the composer must not offer FD syntax either.
+  const fdActive = config.fd && (deviceInfo?.fdCapable ?? false)
+  const fdHint = config.fd && deviceInfo && !deviceInfo.fdCapable
+    ? "This adapter does not support CAN FD — FD syntax is disabled"
+    : undefined
 
   return (
     <TooltipProvider>
@@ -440,8 +467,10 @@ export default function App() {
               clockOffsetUs={clockOffsetUs}
             />
             <SendBar
-              fdEnabled={config.fd}
-              disabled={!running}
+              fdEnabled={fdActive}
+              fdHint={fdHint}
+              disabled={!running || listenOnlyActive}
+              hint={running && listenOnlyActive ? "Listen-only mode — a monitor never transmits, sending is disabled" : undefined}
               onSend={handleSend}
               history={sendHistory}
               onHistoryChange={setSendHistory}

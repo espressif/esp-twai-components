@@ -125,6 +125,9 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
           <StatCard icon={<Radio className="size-3.5" />} label="Frame rate" value={`${stats.frameRate.toFixed(0)} fps`} />
           <StatCard icon={<TriangleAlert className="size-3.5" />} label="Error rate" value={`${stats.errorRate.toFixed(1)}%`} highlight={stats.errorRate > 0} />
           <StatCard label="Total" value={stats.total.toLocaleString()} />
+          <StatCard icon={<TriangleAlert className="size-3.5" />} label="TX failures" value={stats.txFailed.toLocaleString()}
+            highlight={stats.txFailed > 0} className="col-span-2"
+            title="Host frames the adapter could not put on the bus (shown as TX✗ in the trace)" />
         </div>
         {stats.byId.length > 0 && (
           <div>
@@ -135,7 +138,7 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
                 return (
                   <div key={`${it.isExtended}-${it.id}`} className="flex items-center gap-2">
                     <span className="w-16 shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-                      0x{it.id}{it.isExtended ? " E" : ""}
+                      {it.id}{it.isExtended ? " E" : ""}
                     </span>
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                       <div className="h-full rounded-full bg-primary/70" style={{ width: `${pct}%` }} />
@@ -152,9 +155,9 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
   )
 }
 
-function StatCard({ icon, label, value, highlight }: { icon?: ReactNode; label: string; value: string; highlight?: boolean }) {
+function StatCard({ icon, label, value, highlight, className, title }: { icon?: ReactNode; label: string; value: string; highlight?: boolean; className?: string; title?: string }) {
   return (
-    <div className={cn("rounded-lg border p-2", highlight && "border-destructive/40 bg-destructive/5")}>
+    <div className={cn("rounded-lg border p-2", highlight && "border-destructive/40 bg-destructive/5", className)} title={title}>
       <p className="flex items-center gap-1 text-[10px] text-muted-foreground">{icon}{label}</p>
       <p className={cn("mt-0.5 font-mono text-sm font-semibold tabular-nums", highlight && "text-destructive")}>{value}</p>
     </div>
@@ -201,7 +204,9 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
 
 function ErrorBar({ label, value }: { label: string; value: number }) {
   const pct = Math.min(100, (value / 256) * 100)
-  const color = value < 96 ? "bg-primary" : value < 128 ? "bg-muted-foreground" : "bg-destructive"
+  // Same thresholds as the error states: <96 active (green), 96..127 warning
+  // (amber), >=128 passive / bus-off (red).
+  const color = value < 96 ? "bg-primary" : value < 128 ? "bg-amber-500" : "bg-destructive"
   return (
     <div className="flex items-center gap-2">
       <span className="w-20 shrink-0 text-xs text-muted-foreground">{label}</span>

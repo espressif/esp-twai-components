@@ -21,7 +21,11 @@ export interface FrameRow {
   wallTime: number
   /** device HW timestamp (µs) or undefined */
   hwTimestampUs?: number
+  /** source CAN channel (0-based), kept per row so exports label old frames correctly */
+  channel: number
   isEcho: boolean
+  /** echoed TX frame did not reach the bus (Espressif adapter extension) */
+  txFailed?: boolean
   parsed: ParsedFrame
   /** DBC message name, when a database is loaded and the ID resolves */
   messageName?: string
@@ -40,6 +44,8 @@ export interface IdStat {
 export interface Stats {
   rx: number
   tx: number
+  /** host frames the adapter failed to put on the bus (echoed with TX_FAILED) */
+  txFailed: number
   errors: number
   total: number
   /** frames per second over the trailing 1s window */
@@ -50,10 +56,17 @@ export interface Stats {
   errorRate: number
   /** per-ID frame counts, sorted descending */
   byId: IdStat[]
-  /** wall-clock time of the first frame in this capture (ms) */
-  firstWallTime?: number
-  /** device HW timestamp of the first frame (µs), for relative display */
-  firstHwTimestampUs?: number
+  /**
+   * Wall-clock origin of the relative time axis (ms). Channel start when the
+   * capture was still empty, otherwise the first frame. Set once the channel
+   * has started, even when no frame has arrived yet.
+   */
+  anchorWallTime?: number
+  /**
+   * Device HW-clock origin of the relative time axis (µs). Same seeding rules
+   * as `anchorWallTime`. Absent when the adapter is not producing hardware timestamps.
+   */
+  anchorHwTimestampUs?: number
 }
 
 export interface TriggerState {
@@ -71,7 +84,7 @@ export interface FrameStoreOptions {
 const MAX_ROWS = 5000
 const WINDOW_MS = 1000
 const EMPTY_STATS: Stats = {
-  rx: 0, tx: 0, errors: 0, total: 0,
+  rx: 0, tx: 0, txFailed: 0, errors: 0, total: 0,
   frameRate: 0, busLoad: 0, errorRate: 0, byId: [],
 }
 
@@ -85,7 +98,8 @@ function frameBits(p: ParsedFrame): number {
  * Buffer incoming frames and flush on an animation frame so a busy bus never
  * re-renders per frame. Three concerns are kept independent:
  *   - counters / statistics describe the real bus (every received frame),
- *     regardless of trigger, pause or display filter;
+ *     regardless of trigger, pause or display filter; failed TX echoes are
+ *     counted separately and excluded from on-wire rate/load samples;
  *   - the trigger gates which frames are *committed to the visible list*;
  *   - the display filter is applied later by the caller over `rows`.
  * Pausing freezes the visible list only; frames keep being recorded.
@@ -101,10 +115,13 @@ export function useFrameStore(options?: FrameStoreOptions) {
   const derivedRaf = useRef(0)
   const seq = useRef(0)
   const paused = useRef(false)
-  const counts = useRef({ rx: 0, tx: 0, errors: 0 })
+  const counts = useRef({ rx: 0, tx: 0, txFailed: 0, errors: 0 })
   const idCounts = useRef(new Map<string, number>())
   const firstWall = useRef<number | undefined>(undefined)
   const firstHwTs = useRef<number | undefined>(undefined)
+  /** Channel-start anchors from the last start(), kept across clear() */
+  const channelAnchorWall = useRef<number | undefined>(undefined)
+  const channelAnchorHw = useRef<number | undefined>(undefined)
   /** {t, bits} samples within the trailing 1s for rate + bus load */
   const samples = useRef<Array<{ t: number; bits: number }>>([])
   const bitrate = useRef(500000)
@@ -136,12 +153,12 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const c = counts.current
       const total = c.rx + c.tx
       setStats({
-        rx: c.rx, tx: c.tx, errors: c.errors, total,
+        rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, total,
         frameRate, busLoad: Math.min(100, busLoad),
         errorRate: total ? (c.errors / total) * 100 : 0,
         byId,
-        firstWallTime: firstWall.current,
-        firstHwTimestampUs: firstHwTs.current,
+        anchorWallTime: firstWall.current,
+        anchorHwTimestampUs: firstHwTs.current,
       })
     })
   }, [])
@@ -200,7 +217,9 @@ export function useFrameStore(options?: FrameStoreOptions) {
         seq: seq.current++,
         wallTime: Date.now(),
         hwTimestampUs: event.timestampUs,
+        channel: event.channel,
         isEcho: isEcho(event.echoId),
+        txFailed: isEcho(event.echoId) && parsed.txFailed,
         parsed, messageName, decodedSignals, dbcText,
       }
 
@@ -209,12 +228,15 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const c = counts.current
       if (row.isEcho) c.tx++
       else c.rx++
+      if (row.txFailed) c.txFailed++
       if (parsed.isError || parsed.overflow) c.errors++
       if (firstWall.current === undefined) firstWall.current = row.wallTime
       if (firstHwTs.current === undefined && event.timestampUs !== undefined) firstHwTs.current = event.timestampUs
       const key = `${parsed.isExtended ? "E" : "S"}:${parsed.idText}`
       idCounts.current.set(key, (idCounts.current.get(key) ?? 0) + 1)
-      samples.current.push({ t: row.wallTime, bits: frameBits(parsed) })
+      // Failed TX echoes never reached the bus: counting them in the windowed
+      // samples would inflate frame rate and bus load with host-only traffic.
+      if (!row.txFailed) samples.current.push({ t: row.wallTime, bits: frameBits(parsed) })
 
       const trg = triggerRef.current
       if (!trg.enabled) {
@@ -261,14 +283,23 @@ export function useFrameStore(options?: FrameStoreOptions) {
     [scheduleFlush, updateDerived],
   )
 
-  const clear = useCallback(() => {
+  /**
+   * Clear the capture. With `keepChannelAnchor` (the UI Clear button) an empty
+   * capture stays anchored at channel start; pass false when the connection is
+   * reset so a later device cannot inherit the previous anchor.
+   */
+  const clear = useCallback((keepChannelAnchor = true) => {
     pending.current = []
     frozen.current = []
     preRing.current = []
-    counts.current = { rx: 0, tx: 0, errors: 0 }
+    counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0 }
     idCounts.current.clear()
-    firstWall.current = undefined
-    firstHwTs.current = undefined
+    firstWall.current = keepChannelAnchor ? channelAnchorWall.current : undefined
+    firstHwTs.current = keepChannelAnchor ? channelAnchorHw.current : undefined
+    if (!keepChannelAnchor) {
+      channelAnchorWall.current = undefined
+      channelAnchorHw.current = undefined
+    }
     samples.current = []
     triggerFired.current = false
     triggerHits.current = 0
@@ -280,6 +311,20 @@ export function useFrameStore(options?: FrameStoreOptions) {
     setRows([])
     setStats(EMPTY_STATS)
   }, [])
+
+  /**
+   * Anchor the relative time axis at the moment the channel started, when the
+   * capture is still empty. Without this the first frame defines t=0, so a
+   * frame sent long after start always displays as ~0.0. Remember the anchor
+   * even for a restart with an uncleared capture so clear() can restore it.
+   */
+  const seedAnchor = useCallback((hwUs?: number, wallMs?: number) => {
+    if (hwUs !== undefined) channelAnchorHw.current = hwUs
+    if (wallMs !== undefined) channelAnchorWall.current = wallMs
+    if (firstHwTs.current === undefined && hwUs !== undefined) firstHwTs.current = hwUs
+    if (firstWall.current === undefined && wallMs !== undefined) firstWall.current = wallMs
+    updateDerived()
+  }, [updateDerived])
 
   /** Re-arm a fired (or waiting) trigger. */
   const armTrigger = useCallback(() => {
@@ -297,5 +342,5 @@ export function useFrameStore(options?: FrameStoreOptions) {
     [scheduleFlush],
   )
 
-  return { rows, stats, triggerState, push, clear, setPaused, armTrigger }
+  return { rows, stats, triggerState, push, clear, seedAnchor, setPaused, armTrigger }
 }
