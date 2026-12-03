@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="public/favicon.svg" alt="WebGS-USB logo" width="88" />
+
 # WebGS-USB
+
+</div>
 
 A browser-based host for **gs_usb** (candleLight) USB-CAN adapters. It speaks the same wire protocol as the Linux `gs_usb` kernel driver, but entirely in the browser over **WebUSB** — no driver, no install, no account. Open the page, pick a device, and you have a graphical `candump` + `cansend` for CAN and CAN FD.
 

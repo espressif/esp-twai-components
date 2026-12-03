@@ -1,9 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect width="32" height="32" rx="8" fill="#16161a"/>
-  <!-- Recessive idle, then a TX dominant bit, idle, an RX dominant bit, idle. -->
-  <path d="M4.5 11.5H9" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
-  <path d="M9 11.5V21h5.5V11.5" fill="none" stroke="#6aa2ff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M14.5 11.5H18" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
-  <path d="M18 11.5V21h5.5V11.5" fill="none" stroke="#3dbe86" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M23.5 11.5H27.5" fill="none" stroke="#f4f4f5" stroke-width="2.4" stroke-linecap="round"/>
+  <rect x="3.2" y="12.5" width="7.4" height="7" rx="1.6" fill="#f4f4f5"/>
+  <rect x="5" y="14.4" width="3.8" height="3.2" rx="0.6" fill="#16161a"/>
+  <path d="M11.2 16h1.4" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <path d="M12.6 16c3 0 2.6 8.2 6 8.2s3-12.4 6.4-12.4h4.6" fill="none" stroke="#6aa2ff" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M12.6 16c3 0 2.6-8.2 6-8.2s3 12.4 6.4 12.4h4.6" fill="none" stroke="#3dbe86" stroke-width="2.2" stroke-linecap="round"/>
+   <!-- amber bits, centered clear of the wires: dominant "0" in the twist eye, recessive "1" in the open gate -->
+  <g stroke="#fbbf24" stroke-width="0.85" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="18.1" cy="16" rx="0.95" ry="1.75"/>
+    <path d="M26.2 14.3 27 13.65V18.05"/>
+  </g>
 </svg>

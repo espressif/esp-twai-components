@@ -336,9 +336,7 @@ export default function App() {
       <div className="flex h-screen flex-col overflow-hidden">
         {/* App bar */}
         <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-card px-3 sm:px-4">
-          <div className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <Usb className="size-4" />
-          </div>
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="size-7 shrink-0 rounded-md" />
           <h1 className="text-sm font-semibold tracking-tight">WebGS-USB</h1>
           <span className="hidden text-xs text-muted-foreground sm:inline">gs_usb CAN / CAN FD analyzer</span>
 
