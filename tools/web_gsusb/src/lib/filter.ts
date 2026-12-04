@@ -60,6 +60,14 @@ export const DEFAULT_TRIGGER: TriggerConfig = {
   preTrigger: 50,
 }
 
+/** True when any filter condition deviates from the pass-through default. */
+export function isFilterActive(f: CaptureFilter): boolean {
+  return !!(
+    f.text || f.idMin || f.idMax || f.idMask ||
+    f.direction !== "all" || f.dlcMin > 0 || f.dlcMax < 15 || f.exclude
+  )
+}
+
 /** Parse a hex (or 0x-prefixed / decimal) ID. Returns NaN when empty/invalid. */
 export function parseId(text: string): number {
   const t = text.trim()

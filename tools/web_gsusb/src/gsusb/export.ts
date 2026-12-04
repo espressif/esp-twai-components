@@ -20,8 +20,13 @@ function isoStamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)
 }
 
-export function exportFilename(fmt: ExportFormat): string {
-  return `capture-${isoStamp()}.${fmt === "candump" ? "log" : fmt}`
+/**
+ * `tail` marks a file that is known to be incomplete — a capture whose list
+ * window dropped older frames is named after what it does contain, so nobody
+ * mistakes the export for the whole session.
+ */
+export function exportFilename(fmt: ExportFormat, tail?: string): string {
+  return `capture-${isoStamp()}${tail ? `-${tail}` : ""}.${fmt === "candump" ? "log" : fmt}`
 }
 
 /** Frames that never reached the bus (failed/rejected host TX, echoed with
@@ -54,7 +59,7 @@ function toCandump(rows: FrameRow[], baseTs: number): string {
 
 function toCsv(rows: FrameRow[]): string {
   const esc = (s: string) => `"${s.replace(/"/g, '""')}"`
-  const lines = ["Time,Direction,Result,Type,ID,DLC,Data,Frame Name,Signals"]
+  const lines = ["Time,Channel,Direction,Result,Type,ID,DLC,Data,Frame Name,Signals"]
   for (const r of rows) {
     const p = r.parsed
     const name = r.messageName ?? ""
@@ -62,6 +67,7 @@ function toCsv(rows: FrameRow[]): string {
     lines.push(
       [
         formatTimestamp(r.wallTime),
+        `can${r.channel}`,
         r.isEcho ? "TX" : "RX",
         r.isEcho ? (r.txFailed ? "failed" : "sent") : "",
         p.kind,

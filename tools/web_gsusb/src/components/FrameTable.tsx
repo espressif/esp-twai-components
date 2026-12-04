@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Copy, Check } from "lucide-react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Copy, Check, Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
 import { parseUsbId } from "@/gsusb/device"
-import { frameToCanutils, type FrameKind } from "@/gsusb/parse"
+import { frameToCanutils, type FrameKind, type ParsedFrame } from "@/gsusb/parse"
+import { CAN_DLC_TO_LEN } from "@/gsusb/protocol"
 import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
-import type { FrameRow, Stats } from "@/hooks/useFrameStore"
+import { MAX_ROWS, type FrameRow, type Stats, type TriggerState } from "@/hooks/useFrameStore"
 
 const KIND_STYLE: Record<FrameKind, string> = {
   STD: "bg-muted text-muted-foreground",
@@ -25,12 +26,22 @@ export const COLUMNS = [
   { key: "chev", default: 16, label: "" },
   { key: "time", default: 104, label: "Time" },
   { key: "dt", default: 72, label: "Δt" },
+  { key: "ch", default: 40, label: "Ch" },
   { key: "dir", default: 28, label: "Dir" },
   { key: "type", default: 68, label: "Type" },
   { key: "id", default: 76, label: "ID" },
   { key: "name", default: 130, label: "Message" },
-  { key: "dlc", default: 32, label: "DLC" },
+  { key: "dlc", default: 36, label: "Len" },
 ] as const
+
+/** Payload byte count (what candump shows); DLC-code fallback for RTR/error.
+ *  A classic frame never carries more than 8 bytes, even when an RTR asks
+ *  with an oversized DLC code. */
+function byteLen(p: ParsedFrame): number {
+  if (p.dataText) return p.dataText.length / 2
+  const len = CAN_DLC_TO_LEN[Math.min(p.dlc, 15)] ?? p.dlc
+  return p.isFd ? len : Math.min(len, 8)
+}
 
 export type ColumnWidths = Record<string, number>
 
@@ -88,12 +99,139 @@ function CopyLine({ text }: { text: string }) {
   )
 }
 
+function timeText(row: FrameRow, timeMode: TimeMode, anchorWall?: number, anchorHw?: number): string {
+  if (timeMode === "relative") {
+    if (row.hwTimestampUs !== undefined && anchorHw !== undefined) {
+      return formatRelative((row.hwTimestampUs - anchorHw) / 1000)
+    }
+    return formatRelative(row.wallTime - (anchorWall ?? row.wallTime))
+  }
+  if (timeMode === "device") {
+    return row.hwTimestampUs !== undefined ? `${row.hwTimestampUs} µs` : formatTimestamp(row.wallTime)
+  }
+  return formatTimestamp(row.wallTime)
+}
+
+// Interframe time, like CANoe's interframe column: distance to the previous
+// row in the displayed (filtered) list. Device µs when both rows carry it
+// (sub-millisecond precision), wall clock otherwise.
+function deltaMs(cur: FrameRow, prev: FrameRow | undefined): number | undefined {
+  if (!prev) return undefined
+  if (cur.hwTimestampUs !== undefined && prev.hwTimestampUs !== undefined) {
+    return (cur.hwTimestampUs - prev.hwTimestampUs) / 1000
+  }
+  return cur.wallTime - prev.wallTime
+}
+
+function deltaText(ms: number | undefined): string {
+  if (ms === undefined) return "—"
+  const sign = ms < 0 ? "−" : "+"
+  const a = Math.abs(ms)
+  if (a < 1) return `${sign}${(a * 1000).toFixed(0)} µs`
+  if (a < 1000) return `${sign}${a.toFixed(2)} ms`
+  return `${sign}${(a / 1000).toFixed(2)} s`
+}
+
+interface FrameRowViewProps {
+  row: FrameRow
+  /** previous displayed row, for the Δt column */
+  prev: FrameRow | undefined
+  selected: boolean
+  timeMode: TimeMode
+  anchorWall: number | undefined
+  anchorHw: number | undefined
+  showName: boolean
+  /** multi-channel adapter: tag each row with its source channel */
+  showChannel: boolean
+  /** a display filter changes what Δt means — mark the column */
+  filterActive: boolean
+  widths: ColumnWidths
+  clockOffsetUs: number | undefined
+  onToggle: (seq: number) => void
+  /** put this row's cansend text back into the composer */
+  onResend: (text: string) => void
+}
+
+/**
+ * One capture row. Memoised so a flush of new frames re-renders only the rows
+ * actually appended (plus the one whose Δt neighbour changed) instead of the
+ * whole 5,000-row list; `content-visibility` keeps off-screen rows out of
+ * layout and paint entirely.
+ */
+const FrameRowView = memo(function FrameRowView({
+  row, prev, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend,
+}: FrameRowViewProps) {
+  const p = row.parsed
+  const w = (key: string) => widths[key] ?? 100
+  const time = timeText(row, timeMode, anchorWall, anchorHw)
+  const dt = deltaText(deltaMs(row, prev))
+  return (
+    <div className="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">
+      <button
+        type="button"
+        onClick={() => onToggle(row.seq)}
+        className={cn(
+          "flex w-full items-center gap-3 border-b border-border/40 px-4 py-1 text-left transition-colors hover:bg-accent/60",
+          selected && "bg-accent",
+          p.isError && "bg-destructive/5",
+          row.txFailed && "bg-destructive/5",
+        )}
+      >
+        <span className="flex shrink-0 justify-center" style={{ width: w("chev") }}>
+          <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", selected && "rotate-90")} />
+        </span>
+        <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("time") }}>{time}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("dt") }}
+          title={filterActive ? "Time since the previous visible row — a filter is active, so not the bus interframe gap" : "Interframe time: distance to the previous displayed frame"}>{dt}</span>
+        {showChannel && (
+          <span className="shrink-0 text-[10px] text-muted-foreground" style={{ width: w("ch") }}>can{row.channel}</span>
+        )}
+        <span className={cn("shrink-0 text-center font-semibold", row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx")} style={{ width: w("dir") }} title={row.txFailed ? "TX failed: frame did not reach the bus" : undefined}>
+          {row.isEcho ? (row.txFailed ? "TX✗" : "TX") : "RX"}
+        </span>
+        <span className="shrink-0" style={{ width: w("type") }}>
+          <span className={cn("inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", KIND_STYLE[p.kind])}>{p.kind}</span>
+        </span>
+        <span className="shrink-0 font-semibold" style={{ width: w("id") }}>{p.idText}</span>
+        {showName && (
+          <span className="shrink-0 truncate text-[11px] text-muted-foreground" style={{ width: w("name") }} title={row.messageName ?? ""}>
+            {row.messageName ?? "—"}
+          </span>
+        )}
+        <span className="shrink-0 text-right tabular-nums text-muted-foreground" style={{ width: w("dlc") }} title={`DLC code ${p.dlc}`}>{byteLen(p)}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {p.isError ? (
+            <span className="text-destructive">{p.errorText}</span>
+          ) : row.decodedSignals && row.decodedSignals.length ? (
+            <span className="text-[11px]">
+              {row.decodedSignals.slice(0, 3).map((s) => (
+                <span key={s.name} className="mr-2 inline-flex gap-1">
+                  <span className="text-muted-foreground">{s.name}</span>
+                  <span className="font-semibold text-foreground">{s.display}</span>
+                </span>
+              ))}
+              {row.decodedSignals.length > 3 && <span className="text-muted-foreground">+{row.decodedSignals.length - 3}…</span>}
+            </span>
+          ) : p.dataText ? (
+            <span className="tracking-wide">{p.dataText.replace(/(..)/g, "$1 ").trim()}</span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </span>
+      </button>
+      {selected && <FrameDetail row={row} timeText={time} clockOffsetUs={clockOffsetUs} onResend={onResend} />}
+    </div>
+  )
+})
+
 interface FrameTableProps {
   /** rows already filtered by the parent */
   rows: FrameRow[]
   /** full capture, used for "export all" */
   allRows: FrameRow[]
   stats: Stats
+  /** trigger phase, so an armed-but-silent capture explains itself */
+  trigger: TriggerState
   onClear: () => void
   paused: boolean
   running: boolean
@@ -102,13 +240,19 @@ interface FrameTableProps {
   customVid: string
   customPid: string
   dbcLoaded: boolean
+  /** multi-channel adapter: add the source-channel column */
+  showChannel: boolean
+  /** a display filter is active: Δt means "previous visible row" */
+  filterActive: boolean
   widths: ColumnWidths
   onWidthsChange: (w: ColumnWidths) => void
   clockOffsetUs?: number
+  /** put a captured frame back into the composer */
+  onResend: (text: string) => void
 }
 
 export function FrameTable({
-  rows, allRows, stats, onClear, paused, running, connected, customVid, customPid, dbcLoaded, widths, onWidthsChange, clockOffsetUs,
+  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend,
 }: FrameTableProps) {
   const [autoScroll, setAutoScroll] = useState(true)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
@@ -121,38 +265,6 @@ export function FrameTable({
   const anchorHw = stats.anchorHwTimestampUs
   const showName = dbcLoaded
 
-  const timeText = (row: FrameRow): string => {
-    if (timeMode === "relative") {
-      if (row.hwTimestampUs !== undefined && anchorHw !== undefined) {
-        return formatRelative((row.hwTimestampUs - anchorHw) / 1000)
-      }
-      return formatRelative(row.wallTime - (anchorWall ?? row.wallTime))
-    }
-    if (timeMode === "device") {
-      return row.hwTimestampUs !== undefined ? `${row.hwTimestampUs} µs` : formatTimestamp(row.wallTime)
-    }
-    return formatTimestamp(row.wallTime)
-  }
-
-  // Interframe time, like CANoe's interframe column: distance to the previous
-  // row in the displayed (filtered) list. Device µs when both rows carry it
-  // (sub-millisecond precision), wall clock otherwise.
-  const deltaMs = (cur: FrameRow, prev: FrameRow | undefined): number | undefined => {
-    if (!prev) return undefined
-    if (cur.hwTimestampUs !== undefined && prev.hwTimestampUs !== undefined) {
-      return (cur.hwTimestampUs - prev.hwTimestampUs) / 1000
-    }
-    return cur.wallTime - prev.wallTime
-  }
-  const deltaText = (ms: number | undefined): string => {
-    if (ms === undefined) return "—"
-    const sign = ms < 0 ? "−" : "+"
-    const a = Math.abs(ms)
-    if (a < 1) return `${sign}${(a * 1000).toFixed(0)} µs`
-    if (a < 1000) return `${sign}${a.toFixed(2)} ms`
-    return `${sign}${(a / 1000).toFixed(2)} s`
-  }
-
   useEffect(() => {
     if (autoScroll && !paused && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
@@ -164,6 +276,15 @@ export function FrameTable({
     if (!el) return
     setAutoScroll(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
   }
+
+  const toggleExpanded = useCallback((seq: number) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(seq)) next.delete(seq)
+      else next.add(seq)
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     if (!exportOpen) return
@@ -178,11 +299,14 @@ export function FrameTable({
     const data = useFiltered ? rows : allRows
     if (data.length === 0) return
     const baseTs = data[0].wallTime
+    // Name an incomplete capture after what it holds, so the file itself says
+    // it is the tail of the session rather than all of it.
+    const name = exportFilename(fmt, stats.dropped > 0 ? `last${MAX_ROWS}` : undefined)
     if (fmt === "blf") {
       const bytes = exportBlf(data, baseTs)
-      download(exportFilename(fmt), bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, "application/octet-stream")
+      download(name, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, "application/octet-stream")
     } else {
-      download(exportFilename(fmt), exportText(data, fmt, baseTs), fmt === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8")
+      download(name, exportText(data, fmt, baseTs), fmt === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8")
     }
     setExportOpen(false)
   }
@@ -205,7 +329,8 @@ export function FrameTable({
   }
 
   const w = (key: string) => widths[key] ?? 100
-  const fixedCols = COLUMNS.filter((c) => c.key !== "name" || showName)
+  const fixedCols = COLUMNS.filter((c) =>
+    (c.key !== "name" || showName) && (c.key !== "ch" || showChannel))
   const minWidth = fixedCols.reduce((n, c) => n + w(c.key) + 12, 0) + 240
 
   return (
@@ -215,7 +340,16 @@ export function FrameTable({
           <div className="sticky top-0 z-10 flex items-center gap-3 border-b bg-card px-4 py-2 text-[11px] tracking-wide text-muted-foreground">
             {fixedCols.map((c) => (
               <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
-                {c.label && <span className={cn(c.key === "dlc" && "block text-right")}>{c.label}</span>}
+                {c.label && (
+                  <span
+                    className={cn(c.key === "dlc" && "block text-right")}
+                    title={c.key === "dt" && filterActive
+                      ? "Filter active: Δt is the distance to the previous visible row, not the previous frame on the bus"
+                      : c.key === "dlc" ? "Payload byte count (hover a row value for the wire DLC code)" : undefined}
+                  >
+                    {c.key === "dt" && filterActive ? "Δt*" : c.label}
+                  </span>
+                )}
                 {c.key !== "chev" && (
                   <span
                     onPointerDown={(e) => startResize(c.key, e)}
@@ -231,7 +365,9 @@ export function FrameTable({
             <div className="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-8 text-muted-foreground">
               <p className="font-sans text-sm">
                 {allRows.length === 0
-                  ? running ? "Waiting for frames…" : "Connect a device and start the channel to see live traffic"
+                  ? trigger.phase === "waiting"
+                    ? `Trigger armed · ${trigger.buffered} buffered — frames are recorded only after it fires`
+                    : running ? "Waiting for frames…" : "Connect a device and start the channel to see live traffic"
                   : "No frames match the filter"}
               </p>
               {allRows.length === 0 && !running && !connected && (
@@ -248,69 +384,24 @@ export function FrameTable({
             </div>
           ) : (
             <div>
-              {rows.map((row, idx) => {
-                const p = row.parsed
-                const isSelected = expanded.has(row.seq)
-                const dt = deltaText(deltaMs(row, idx > 0 ? rows[idx - 1] : undefined))
-                return (
-                  <div key={row.seq}>
-                    <button
-                      type="button"
-                      onClick={() => setExpanded((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(row.seq)) next.delete(row.seq)
-                        else next.add(row.seq)
-                        return next
-                      })}
-                      className={cn(
-                        "flex w-full items-center gap-3 border-b border-border/40 px-4 py-1 text-left transition-colors hover:bg-accent/60",
-                        isSelected && "bg-accent",
-                        p.isError && "bg-destructive/5",
-                        row.txFailed && "bg-destructive/5",
-                      )}
-                    >
-                      <span className="flex shrink-0 justify-center" style={{ width: w("chev") }}>
-                        <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", isSelected && "rotate-90")} />
-                      </span>
-                      <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("time") }}>{timeText(row)}</span>
-                      <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("dt") }} title="Interframe time: distance to the previous displayed frame">{dt}</span>
-                      <span className={cn("shrink-0 text-center font-semibold", row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx")} style={{ width: w("dir") }} title={row.txFailed ? "TX failed: frame did not reach the bus" : undefined}>
-                        {row.isEcho ? (row.txFailed ? "TX✗" : "TX") : "RX"}
-                      </span>
-                      <span className="shrink-0" style={{ width: w("type") }}>
-                        <span className={cn("inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", KIND_STYLE[p.kind])}>{p.kind}</span>
-                      </span>
-                      <span className="shrink-0 font-semibold" style={{ width: w("id") }}>{p.idText}</span>
-                      {showName && (
-                        <span className="shrink-0 truncate text-[11px] text-muted-foreground" style={{ width: w("name") }} title={row.messageName ?? ""}>
-                          {row.messageName ?? "—"}
-                        </span>
-                      )}
-                      <span className="shrink-0 text-right tabular-nums text-muted-foreground" style={{ width: w("dlc") }}>{p.dlc}</span>
-                      <span className="min-w-0 flex-1 truncate">
-                        {p.isError ? (
-                          <span className="text-destructive">{p.errorText}</span>
-                        ) : row.decodedSignals && row.decodedSignals.length ? (
-                          <span className="text-[11px]">
-                            {row.decodedSignals.slice(0, 3).map((s) => (
-                              <span key={s.name} className="mr-2 inline-flex gap-1">
-                                <span className="text-muted-foreground">{s.name}</span>
-                                <span className="font-semibold text-foreground">{s.display}</span>
-                              </span>
-                            ))}
-                            {row.decodedSignals.length > 3 && <span className="text-muted-foreground">+{row.decodedSignals.length - 3}…</span>}
-                          </span>
-                        ) : p.dataText ? (
-                          <span className="tracking-wide">{p.dataText.replace(/(..)/g, "$1 ").trim()}</span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </span>
-                    </button>
-                    {isSelected && <FrameDetail row={row} timeText={timeText(row)} clockOffsetUs={clockOffsetUs} />}
-                  </div>
-                )
-              })}
+              {rows.map((row, idx) => (
+                <FrameRowView
+                  key={row.seq}
+                  row={row}
+                  prev={idx > 0 ? rows[idx - 1] : undefined}
+                  selected={expanded.has(row.seq)}
+                  timeMode={timeMode}
+                  anchorWall={anchorWall}
+                  anchorHw={anchorHw}
+                  showName={showName}
+                  showChannel={showChannel}
+                  filterActive={filterActive}
+                  widths={widths}
+                  clockOffsetUs={clockOffsetUs}
+                  onToggle={toggleExpanded}
+                  onResend={onResend}
+                />
+              ))}
             </div>
           )}
         </div>
@@ -355,6 +446,11 @@ export function FrameTable({
                   </span>
                 </div>
               ))}
+              {stats.dropped > 0 && (
+                <p className="px-2 py-1 text-[10px] leading-relaxed text-amber-600 dark:text-amber-400">
+                  The list only kept the most recent {MAX_ROWS.toLocaleString()} frames — {stats.dropped.toLocaleString()} older ones are gone, so no export can contain them.
+                </p>
+              )}
               <p className="px-2 py-1 text-[10px] leading-relaxed text-muted-foreground">
                 candump .log / CSV / Vector ASC / Vector BLF. "Filtered" exports the current filter result.
               </p>
@@ -366,8 +462,17 @@ export function FrameTable({
           <span>RX <b className="text-rx">{stats.rx.toLocaleString()}</b></span>
           <span>TX <b className="text-tx">{stats.tx.toLocaleString()}</b></span>
           <span>ERR <b className={cn(stats.errors > 0 && "text-destructive")}>{stats.errors.toLocaleString()}</b></span>
+          {stats.dropped > 0 && (
+            <span
+              className="cursor-help"
+              title={`The list keeps the most recent ${MAX_ROWS.toLocaleString()} frames — ${stats.dropped.toLocaleString()} older ones were dropped from it. RX/TX/ERR counters still include every frame.`}
+            >
+              list −<b>{stats.dropped.toLocaleString()}</b>
+            </span>
+          )}
           {paused && (
-            <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400" title="View frozen: incoming frames are still recorded">
+            <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
+              title={running ? "View frozen: incoming frames are still recorded" : "View frozen"}>
               <Pause className="size-3" /> frozen
             </span>
           )}
@@ -383,7 +488,7 @@ export function FrameTable({
   )
 }
 
-function FrameDetail({ row, timeText, clockOffsetUs }: { row: FrameRow; timeText: string; clockOffsetUs?: number }) {
+function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow; timeText: string; clockOffsetUs?: number; onResend: (text: string) => void }) {
   const p = row.parsed
   const bytes = useMemo(() => {
     const out: string[] = []
@@ -410,7 +515,16 @@ function FrameDetail({ row, timeText, clockOffsetUs }: { row: FrameRow; timeText
         <dt className="text-muted-foreground">Flags</dt>
         <dd>{[p.esi && "ESI", p.overflow && "OVERFLOW", row.txFailed && "TX FAILED"].filter(Boolean).join(", ") || "—"}</dd>
         <dt className="text-muted-foreground">candump</dt>
-        <dd className="truncate">{frameToCanutils(p)}</dd>
+        <dd className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate">{frameToCanutils(p)}</span>
+          {!p.isError && (
+            <Button variant="ghost" size="icon-sm" className="size-6 shrink-0"
+              title="Put this frame back in the composer" aria-label="Resend this frame"
+              onClick={() => onResend(frameToCanutils(p))}>
+              <Send className="size-3" />
+            </Button>
+          )}
+        </dd>
       </dl>
       <div>
         {row.decodedSignals && row.decodedSignals.length > 0 && (

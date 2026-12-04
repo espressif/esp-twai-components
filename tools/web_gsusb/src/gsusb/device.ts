@@ -9,8 +9,11 @@
 
 import {
   CAN_DLC_TO_LEN,
+  ECHO_ID_RX,
+  GS_CAN_FLAG_TX_FAILED,
   GS_CAN_FEATURE_FD,
   GS_CAN_FEATURE_HW_TIMESTAMP,
+  GS_CAN_FLAG_FD,
   GS_CAN_MODE,
   GS_CAN_MODE_FD,
   GS_CAN_MODE_HW_TIMESTAMP,
@@ -22,6 +25,7 @@ import {
   GS_USB_BREQ,
   GS_HOST_FRAME_CLASSIC_SIZE,
   GS_HOST_FRAME_FD_SIZE,
+  GS_HOST_FRAME_FD_TS_SIZE,
   GS_HOST_FRAME_HEADER_SIZE,
 } from "./protocol"
 
@@ -31,11 +35,51 @@ const MAX_BITRATE_ERROR = 0.01
 const SAMPLE_POINT_MIN = 70
 const SAMPLE_POINT_MAX = 90
 
+/**
+ * Outstanding un-echoed TX cap. Every gs_usb adapter echoes a host frame once
+ * its bus transaction is over; keeping a bounded window of un-echoed frames
+ * applies backpressure at bus speed, so the adapter's TX pool can never
+ * silently overflow. Same principle as the Linux gs_usb echo contexts.
+ */
+const MAX_TX_IN_FLIGHT = 16
+/**
+ * An outstanding echo is declared lost after this long: the adapter dropped
+ * the frame without echoing it, or keeps retrying it on a broken bus forever.
+ * A lost echo suspends the TX path (see `txBlocked`) — the hardware may still
+ * own that slot, so it cannot be handed back to the window.
+ */
+const ECHO_TIMEOUT_MS = 2000
+/** Why sending stops after an echo went missing, and how to get it back. */
+const TX_SUSPENDED_MSG =
+  "A sent frame was never echoed — the adapter may still be retransmitting it, so its TX slot cannot be reused. Restart the channel before sending again."
+
+/** Names control requests in user-facing errors instead of raw bReq numbers. */
+const BREQ_NAMES: Record<number, string> = {
+  0: "HOST_FORMAT",
+  1: "SET_BITTIMING",
+  2: "MODE",
+  3: "BERR",
+  4: "GET_BT_CONST",
+  5: "DEVICE_CONFIG",
+  6: "TIMESTAMP",
+  7: "IDENTIFY",
+  8: "GET_USER_ID",
+  9: "SET_USER_ID",
+  10: "SET_DATA_BITTIMING",
+  11: "GET_BT_CONST_EXT",
+  12: "SET_TERMINATION",
+  13: "GET_TERMINATION",
+  14: "GET_STATE",
+  15: "SET_FILTER",
+  16: "GET_FILTER",
+}
+
+function breqName(breq: GS_USB_BREQ): string {
+  return BREQ_NAMES[breq] ?? `control request ${breq}`
+}
+
 /** IN-stream reassembly state owned by one read loop / configuration. */
 interface ReadSession {
-  /** wire frame stride in bytes, including the 4-byte timestamp when enabled */
-  frameSize: number
-  fdMode: boolean
   hwTs: boolean
   /** trailing bytes of an incomplete frame, prepended to the next read */
   carry: Uint8Array
@@ -45,6 +89,14 @@ interface ReadSession {
 interface PendingChunk {
   bytes: Uint8Array
   session: ReadSession
+}
+
+/** One handed-off frame waiting for its echo. */
+interface TxRegistration {
+  /** loss-timeout handle */
+  timer: number
+  /** burst that sent it, so a late echo is attributed to its own burst */
+  burst: BurstState | null
 }
 
 /**
@@ -140,6 +192,39 @@ export interface SendOptions {
   dlc: number
 }
 
+/** TX echo accounting: frames handed over and how their echoes resolved. */
+export interface TxAckStats {
+  /** frames handed to the adapter (transferOut completed) */
+  sent: number
+  /** echoes received: the frame completed its bus transaction */
+  confirmed: number
+  /** echoes carrying TX_FAILED: the adapter did not get the frame on the bus */
+  failed: number
+  /** echoes that never arrived within ECHO_TIMEOUT_MS */
+  lost: number
+}
+
+/**
+ * Echo accounting scoped to one send burst, opened by `beginTxBurst()`. Only
+ * frames handed over while the burst was current are counted, so echoes of an
+ * earlier burst that are still outstanding resolve into *that* burst: a new
+ * one can never inherit confirmations (or failures) it did not cause.
+ */
+export interface TxBurst {
+  /** live counters, updated in place as this burst's echoes resolve */
+  readonly stats: TxAckStats
+  /** notified once one of this burst's frames is confirmed, failed or lost */
+  subscribe(fn: () => void): () => void
+  /** stop attributing new sends to this burst */
+  close(): void
+}
+
+/** Internal state of one open burst. */
+interface BurstState {
+  stats: TxAckStats
+  listeners: Set<() => void>
+}
+
 export class GsUsbDevice {
   private stopping = false
   /** Incrementing this invalidates any read loop started under an older value. */
@@ -158,6 +243,23 @@ export class GsUsbDevice {
   private running = false
   private activeChannel = 0
   private seq = 0
+  /** Outstanding TX confirmations: echo_id -> loss timer + owning burst. */
+  private txInFlight = new Map<number, TxRegistration>()
+  /** Wakeups for send() calls parked on the in-flight window. */
+  private txWaiters: Array<() => void> = []
+  /** Watchers of the window itself; `waitTxAcks()` uses these to see it drain. */
+  private drainListeners = new Set<() => void>()
+  /** Burst new sends are attributed to; null outside a send. */
+  private currentBurst: BurstState | null = null
+  /**
+   * Set once an echo was declared lost. The un-echoed window then no longer
+   * describes what the hardware is doing — an un-ACKed frame is retransmitted
+   * forever (error-passive, not bus-off), so its firmware slot may still be
+   * taken. Sends are refused until a channel restart cancels that transmission;
+   * releasing the slot on the timeout alone would let the host refill a pool
+   * that cannot drain, defeating the in-flight cap.
+   */
+  private txSuspended = false
   /** Device clock reading (µs) taken at channel start; anchor for relative time. */
   startTimestampUs: number | undefined
   /** Wall clock (ms) taken at channel start; anchor when a device has no HW timestamps. */
@@ -222,11 +324,35 @@ export class GsUsbDevice {
     return typeof navigator !== "undefined" && "usb" in navigator
   }
 
+  private static filterPairs(custom?: { vendorId: number; productId: number }) {
+    return custom ? [...KERNEL_GS_USB_DEVICES, custom] : [...KERNEL_GS_USB_DEVICES]
+  }
+
   static async requestPair(custom?: { vendorId: number; productId: number }): Promise<GsUsbDevice> {
     if (!this.isSupported()) throw new Error("WebUSB is unavailable. Use Chrome or Edge over HTTPS/localhost.")
-    const filters = custom ? [...KERNEL_GS_USB_DEVICES, custom] : [...KERNEL_GS_USB_DEVICES]
-    const usbDevice = await navigator.usb.requestDevice({ filters })
+    const usbDevice = await navigator.usb.requestDevice({ filters: this.filterPairs(custom) })
     return this.fromUsbDevice(usbDevice)
+  }
+
+  /**
+   * Reopen a previously granted device without the browser picker: the
+   * hot-unplug / page-refresh path, where making the user re-select the only
+   * adapter in the list is pure friction. Exactly one matching granted device
+   * reconnects directly; several matches, no match, or a failed open (stale
+   * grant, device gone) return null so the caller falls back to the picker.
+   */
+  static async reconnectGranted(custom?: { vendorId: number; productId: number }): Promise<GsUsbDevice | null> {
+    if (!this.isSupported()) return null
+    const pairs = this.filterPairs(custom)
+    const matches = (await navigator.usb.getDevices()).filter((d) =>
+      pairs.some((p) => p.vendorId === d.vendorId && p.productId === d.productId),
+    )
+    if (matches.length !== 1) return null
+    try {
+      return await this.fromUsbDevice(matches[0])
+    } catch {
+      return null
+    }
   }
 
   private static async fromUsbDevice(usbDevice: USBDevice): Promise<GsUsbDevice> {
@@ -300,6 +426,7 @@ export class GsUsbDevice {
     } finally {
       this.running = false
       this.modeFlags = 0
+      this.clearTxAcks()
       this.listeners.clear()
       await this.usbDevice.close().catch(() => {})
     }
@@ -430,13 +557,12 @@ export class GsUsbDevice {
     if (gen !== this.generation) return false
     this.running = true
     this.seq = 0
+    this.clearTxAcks()
     this.tsEpoch = 0
     this.prevRawTs = undefined
     this.clockOffsetUs = undefined
     this.session = {
-      fdMode: fd,
       hwTs: hwTimestamp,
-      frameSize: (fd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE) + (hwTimestamp ? 4 : 0),
       carry: new Uint8Array(0),
     }
     this.startTimestampUs = undefined
@@ -479,6 +605,7 @@ export class GsUsbDevice {
       if (gen === this.generation) {
         this.running = false
         this.modeFlags = 0
+        this.clearTxAcks()
         this.reportReadError(undefined)
       }
     }
@@ -493,33 +620,202 @@ export class GsUsbDevice {
   // -------------------------------------------------------------------------
   // Sending
   // -------------------------------------------------------------------------
-  async send(canId: number, data: Uint8Array, opts: SendOptions): Promise<void> {
-    if (!this.running) throw new Error("Channel is not running")
+  async send(canId: number, data: Uint8Array, opts: SendOptions, signal?: AbortSignal): Promise<void> {
+    if (!this.running || this.stopping) throw new Error("Channel is not running")
     // Once the channel is in FD mode, every host frame is the 76-byte FD size,
     // including classic frames. The FD flag marks this frame, not the buffer size.
     // A 20-byte classic write never completes the device's reassembly, so nothing is sent.
     const channelFd = (this.modeFlags & GS_CAN_MODE_FD) !== 0
     const frameFd = opts.fd && channelFd
+    const maxPayload = frameFd ? 64 : 8
+    if (data.length > maxPayload) {
+      throw new Error(`Payload of ${data.length} bytes exceeds the ${frameFd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`)
+    }
+    // A lost echo means the window no longer describes the hardware's state:
+    // refuse instead of queueing behind a frame that may never leave.
+    if (this.txSuspended) throw new Error(TX_SUSPENDED_MSG)
+    // Echo flow control: park while the un-echoed window is full so sends are
+    // paced by bus confirmations instead of overrunning the adapter's TX pool.
+    while (this.txInFlight.size >= MAX_TX_IN_FLIGHT) {
+      if (signal?.aborted) throw new Error("Send aborted")
+      if (this.txSuspended) throw new Error(TX_SUSPENDED_MSG)
+      if (!this.running || this.stopping) throw new Error("Channel stopped while waiting for a TX slot")
+      await this.waitForTxSlot(signal)
+    }
+    if (signal?.aborted) throw new Error("Send aborted")
+    if (this.txSuspended) throw new Error(TX_SUSPENDED_MSG)
+    if (!this.running || this.stopping) throw new Error("Channel is not running")
+
     const frame = new Uint8Array(channelFd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE)
     const view = new DataView(frame.buffer)
-    view.setUint32(0, this.seq++ & 0x7fffffff, true)
+    const echoId = this.seq++ & 0x7fffffff
+    view.setUint32(0, echoId, true)
     view.setUint32(4, canId, true)
     frame[8] = opts.dlc
     frame[9] = this.activeChannel
     frame[10] = (frameFd ? 0x02 : 0) | (frameFd && opts.brs ? 0x04 : 0)
     frame[11] = 0
-    const maxPayload = frameFd ? 64 : 8
-    if (data.length > maxPayload) {
-      throw new Error(`Payload of ${data.length} bytes exceeds the ${frameFd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`)
-    }
     frame.set(data.subarray(0, maxPayload), GS_HOST_FRAME_HEADER_SIZE)
-    const result = await this.usbDevice.transferOut(this.endpointOut.endpointNumber, frame)
-    if (result.status === "stall") {
-      await this.usbDevice.clearHalt("out", this.endpointOut.endpointNumber)
-      throw new Error("TX endpoint stalled")
+    // Capture the burst once, before any await: a `close()` during transferOut
+    // must not move this frame's accounting to another burst or to nowhere.
+    const burst = this.currentBurst
+    // Register the expected echo before the frame leaves: its confirmation can
+    // arrive while transferOut is still resolving, and the registration carries
+    // the burst so a late echo still lands in the accounting of its own send.
+    this.txInFlight.set(echoId, {
+      timer: window.setTimeout(() => this.resolveEcho(echoId, "lost"), ECHO_TIMEOUT_MS),
+      burst,
+    })
+    try {
+      const result = await this.usbDevice.transferOut(this.endpointOut.endpointNumber, frame)
+      if (result.status === "stall") {
+        await this.usbDevice.clearHalt("out", this.endpointOut.endpointNumber)
+        throw new Error("TX endpoint stalled")
+      }
+      if (result.status !== "ok" || result.bytesWritten !== frame.length) {
+        throw new Error(`TX transfer failed (status=${result.status}, ${result.bytesWritten}/${frame.length} bytes)`)
+      }
+      if (burst) burst.stats.sent++
+    } catch (e) {
+      // The frame never reached the adapter; its echo will never arrive.
+      this.forgetEcho(echoId)
+      throw e
     }
-    if (result.status !== "ok" || result.bytesWritten !== frame.length) {
-      throw new Error(`TX transfer failed (status=${result.status}, ${result.bytesWritten}/${frame.length} bytes)`)
+  }
+
+  /**
+   * True once an echo was declared lost: the adapter may still hold that frame,
+   * so sends stay refused until a channel restart cancels it.
+   */
+  get txBlocked(): boolean {
+    return this.txSuspended
+  }
+
+  /**
+   * Open an accounting scope for one send burst. Frames handed over until
+   * `close()` (or a channel start / stop) are attributed to it, and echoes
+   * already outstanding keep resolving into the burst that sent them.
+   */
+  beginTxBurst(): TxBurst {
+    const burst: BurstState = {
+      stats: { sent: 0, confirmed: 0, failed: 0, lost: 0 },
+      listeners: new Set(),
+    }
+    this.currentBurst = burst
+    return {
+      stats: burst.stats,
+      subscribe: (fn) => {
+        burst.listeners.add(fn)
+        return () => burst.listeners.delete(fn)
+      },
+      close: () => {
+        if (this.currentBurst === burst) this.currentBurst = null
+      },
+    }
+  }
+
+  /**
+   * Resolves once every handed-off frame has been echoed or timed out, when
+   * `signal` aborts, or when the channel is torn down and drops the
+   * registrations being waited on — a burst must not sit out the echo timeout
+   * for a channel that is already gone.
+   */
+  waitTxAcks(signal?: AbortSignal, timeoutMs = ECHO_TIMEOUT_MS): Promise<void> {
+    if (this.txInFlight.size === 0 || signal?.aborted) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        window.clearTimeout(timer)
+        this.drainListeners.delete(check)
+        signal?.removeEventListener("abort", finish)
+        resolve()
+      }
+      const check = () => {
+        if (this.txInFlight.size === 0) finish()
+      }
+      const timer = window.setTimeout(finish, timeoutMs)
+      signal?.addEventListener("abort", finish, { once: true })
+      this.drainListeners.add(check)
+    })
+  }
+
+  /** Park until a TX slot frees, the channel stops, or `signal` aborts. */
+  private waitForTxSlot(signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const wake = () => {
+        signal?.removeEventListener("abort", wake)
+        resolve()
+      }
+      this.txWaiters.push(wake)
+      signal?.addEventListener("abort", wake, { once: true })
+    })
+  }
+
+  private releaseTxWaiters(): void {
+    const waiters = this.txWaiters
+    this.txWaiters = []
+    for (const wake of waiters) wake()
+  }
+
+  /** Account one outstanding TX confirmation, exactly once. */
+  private resolveEcho(echoId: number, outcome: "confirmed" | "failed" | "lost"): void {
+    const reg = this.txInFlight.get(echoId)
+    if (reg === undefined) return // stale or foreign echo
+    window.clearTimeout(reg.timer)
+    this.txInFlight.delete(echoId)
+    // Suspend *before* waking anyone: a parked sender that resumes must see the
+    // blocked TX path, not the slot this registration just vacated.
+    if (outcome === "lost") this.txSuspended = true
+    if (reg.burst) {
+      reg.burst.stats[outcome]++
+      this.notifyBurst(reg.burst)
+    }
+    this.releaseTxWaiters()
+    this.notifyDrain()
+  }
+
+  /** Drop an echo registration without counting it (transfer never landed). */
+  private forgetEcho(echoId: number): void {
+    const reg = this.txInFlight.get(echoId)
+    if (reg === undefined) return
+    window.clearTimeout(reg.timer)
+    this.txInFlight.delete(echoId)
+    this.releaseTxWaiters()
+  }
+
+  /**
+   * Forget all outstanding echoes without counting them, and lift a TX
+   * suspension. Channel teardown (start / stop / disconnect) sends MODE RESET
+   * or START, which is the only thing that cancels a pending hardware
+   * transmission — after it the in-flight window is trustworthy again.
+   */
+  private clearTxAcks(): void {
+    for (const reg of this.txInFlight.values()) window.clearTimeout(reg.timer)
+    this.txInFlight.clear()
+    this.currentBurst = null
+    this.txSuspended = false
+    this.releaseTxWaiters()
+    // The registrations a waitTxAcks() caller watches are gone; let it return
+    // now instead of after the echo timeout.
+    this.notifyDrain()
+  }
+
+  private notifyBurst(burst: BurstState): void {
+    for (const fn of burst.listeners) {
+      try {
+        fn()
+      } catch {
+        /* a listener error must not kill the read loop */
+      }
+    }
+  }
+
+  private notifyDrain(): void {
+    for (const fn of this.drainListeners) {
+      try {
+        fn()
+      } catch {
+        /* a listener error must not kill the read loop */
+      }
     }
   }
 
@@ -553,22 +849,15 @@ export class GsUsbDevice {
     if (gen !== this.generation) return
     const session = this.session
     if (!session) return
-    const frameSize = session.frameSize
-    // Read in large chunks and slice frames out of the byte stream, like the
-    // Linux gs_usb driver's big URBs. The device sends frames as a continuous
-    // stream and may coalesce a frame tail with the next frame's head into one
-    // full USB packet. An exact frame-size transfer then hits babble (the
-    // packet no longer fits the URB) and the stream misaligns permanently.
-    // A multiple of the packet size always has room for any packet.
+    // Leave room for a complete IN frame and round up to a USB packet boundary.
     const mps = this.endpointIn.packetSize || 64
-    const readSize = Math.ceil((frameSize * 8) / mps) * mps
+    const readSize = Math.ceil(GS_HOST_FRAME_FD_TS_SIZE / mps) * mps
     let backoffMs = 200
     while (!this.stopping && this.running && gen === this.generation) {
       try {
         const result = await this.usbDevice.transferIn(this.endpointIn.endpointNumber, readSize)
         // stop()/start() may have superseded this loop while it was parked in
-        // transferIn. That completion can carry pre-restart bytes, and even a
-        // matching frameSize does not prove the bytes belong to this session:
+        // transferIn. That completion can carry pre-restart bytes:
         // replaying them would duplicate stale rows or append them to the new
         // capture. Drop the transfer entirely; WebUSB cannot cancel it, and
         // the device clears its IN FIFO at MODE START so the next read is
@@ -603,7 +892,7 @@ export class GsUsbDevice {
 
   /** Append one completed USB read to the reassembly stream of the session
    * that issued it. The owner travels with the bytes through the pre-anchor
-   * buffer so a delayed flush cannot re-slice them with a different stride. */
+   * buffer so a delayed flush uses the original timestamp setting. */
   private dispatchBytes(bytes: Uint8Array, session: ReadSession): void {
     if (this.preAnchor) {
       this.preAnchor.push({ bytes, session })
@@ -615,31 +904,38 @@ export class GsUsbDevice {
       b.set(session.carry, 0)
       b.set(bytes, session.carry.length)
     }
-    session.carry = this.dispatchFrames(b, session.frameSize, session.fdMode, session.hwTs)
+    session.carry = this.dispatchFrames(b, session.hwTs)
   }
 
   /**
-   * Parse as many fixed-size host frames as are complete in `bytes` and
+   * Parse as many complete IN frames as are present in `bytes` and
    * return the trailing bytes of an incomplete frame for the next transfer.
-   * gs_usb frames are always padded to the frame size (classic 20 / FD 76,
-   * plus 4 for HW timestamps); the DLC only selects how many payload bytes
-   * are meaningful. Both the Linux driver and the ESP firmware send fixed-
-   * size frames, so a fixed stride is the correct framing.
+   * Like Linux gs_usb, choose the timestamp offset from each frame's FD flag,
+   * regardless of the channel mode. DLC only selects the meaningful payload.
    */
-  private dispatchFrames(bytes: Uint8Array, frameSize: number, fdMode: boolean, hwTs: boolean): Uint8Array {
+  private dispatchFrames(bytes: Uint8Array, hwTs: boolean): Uint8Array {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    const tsOffset = fdMode ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE
     let off = 0
-    while (bytes.length - off >= frameSize) {
+    while (bytes.length - off >= GS_HOST_FRAME_HEADER_SIZE) {
+      const flags = view.getUint8(off + 10)
+      const fd = (flags & GS_CAN_FLAG_FD) !== 0
+      const tsOffset = fd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE
+      const frameSize = tsOffset + (hwTs ? 4 : 0)
+      if (bytes.length - off < frameSize) break
+
       const echoId = view.getUint32(off, true)
       const canId = view.getUint32(off + 4, true)
       const dlc = view.getUint8(off + 8)
       const channel = view.getUint8(off + 9)
-      const flags = view.getUint8(off + 10)
       let timestampUs: number | undefined
       if (hwTs) timestampUs = this.extendTimestamp(view.getUint32(off + tsOffset, true))
-      const len = Math.min(CAN_DLC_TO_LEN[Math.min(dlc, 15)] ?? dlc, 64)
+      const len = fd ? CAN_DLC_TO_LEN[Math.min(dlc, 15)] : Math.min(dlc, 8)
       const data = bytes.slice(off + GS_HOST_FRAME_HEADER_SIZE, off + GS_HOST_FRAME_HEADER_SIZE + len)
+      // Settle the echo flow-control window before listeners run, so a send
+      // loop woken by this frame sees the updated in-flight count.
+      if (echoId !== ECHO_ID_RX) {
+        this.resolveEcho(echoId, (flags & GS_CAN_FLAG_TX_FAILED) !== 0 ? "failed" : "confirmed")
+      }
       const event: GsFrameEvent = { channel, canId, dlc, flags, data, timestampUs, echoId }
       for (const fn of this.listeners) {
         try {
@@ -663,7 +959,7 @@ export class GsUsbDevice {
       { requestType: "vendor", recipient: "interface", request: breq, value, index: this.interfaceNumber },
       length,
     )
-    if (result.status !== "ok" || !result.data) throw new Error(`Control transfer failed (bReq=${breq})`)
+    if (result.status !== "ok" || !result.data) throw new Error(`Control request ${breqName(breq)} failed (status=${result.status})`)
     return result.data
   }
 
@@ -677,7 +973,12 @@ export class GsUsbDevice {
     // WebUSB resolves stalls instead of rejecting, so inspect the status or a
     // refused bit-timing / MODE request would be reported as success.
     if (result.status !== "ok" || result.bytesWritten !== data.length) {
-      throw new Error(`Control OUT failed (bReq=${breq}, status=${result.status}, ${result.bytesWritten}/${data.length} bytes)`)
+      throw new Error(
+        `The adapter rejected ${breqName(breq)} (status=${result.status})` +
+          (breq === GS_USB_BREQ.MODE
+            ? " — the channel could not be started/stopped with these settings"
+            : ""),
+      )
     }
   }
 
