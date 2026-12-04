@@ -4,6 +4,7 @@ import { describeFrame, isEcho, type ParsedFrame } from "@/gsusb/parse"
 import { findMessage, decodeSignals, type DbcDatabase } from "@/gsusb/dbc"
 import type { TriggerConfig } from "@/lib/filter"
 import { matchesTrigger, DEFAULT_TRIGGER } from "@/lib/filter"
+import { frameTimeUs } from "@/lib/busLoad"
 import type { ChannelConfig } from "@/components/Toolbar"
 
 export interface DecodedSignalView {
@@ -48,6 +49,8 @@ export interface Stats {
   txFailed: number
   errors: number
   total: number
+  /** cumulative rows trimmed off the front of the MAX_ROWS list window */
+  dropped: number
   /** frames per second over the trailing 1s window */
   frameRate: number
   /** bus load in percent over the trailing 1s window */
@@ -56,6 +59,8 @@ export interface Stats {
   errorRate: number
   /** per-ID frame counts, sorted descending */
   byId: IdStat[]
+  /** true once distinct IDs exceeded the tracked cap, so `byId` is a sample */
+  idsCapped: boolean
   /**
    * Wall-clock origin of the relative time axis (ms). Channel start when the
    * capture was still empty, otherwise the first frame. Set once the channel
@@ -81,18 +86,22 @@ export interface FrameStoreOptions {
   config: ChannelConfig
 }
 
-const MAX_ROWS = 5000
+export const MAX_ROWS = 5000
 const WINDOW_MS = 1000
+/**
+ * Distinct IDs tracked for the Top-IDs panel. A fuzzed or misconfigured bus can
+ * present a new ID on every frame, and an unbounded map would then grow for the
+ * whole capture; past this cap known IDs keep counting and unseen ones are
+ * refused, which the panel discloses.
+ */
+export const MAX_TRACKED_IDS = 2048
+/** Top IDs is a slow-changing view; re-sorting it per frame is wasted work. */
+const BY_ID_INTERVAL_MS = 500
 const EMPTY_STATS: Stats = {
-  rx: 0, tx: 0, txFailed: 0, errors: 0, total: 0,
-  frameRate: 0, busLoad: 0, errorRate: 0, byId: [],
+  rx: 0, tx: 0, txFailed: 0, errors: 0, total: 0, dropped: 0,
+  frameRate: 0, busLoad: 0, errorRate: 0, byId: [], idsCapped: false,
 }
 
-/** Approximate on-wire bit length of a frame (worst-case stuffing included). */
-function frameBits(p: ParsedFrame): number {
-  const dataLen = p.isRtr || p.isError ? 0 : p.dataText.length / 2
-  return p.isFd ? 67 + dataLen * 8 * 1.2 : 47 + dataLen * 8 + (dataLen > 0 ? 20 : 0)
-}
 
 /**
  * Buffer incoming frames and flush on an animation frame so a busy bus never
@@ -116,15 +125,26 @@ export function useFrameStore(options?: FrameStoreOptions) {
   const seq = useRef(0)
   const paused = useRef(false)
   const counts = useRef({ rx: 0, tx: 0, txFailed: 0, errors: 0 })
+  /** Mirror of the committed list length, and rows trimmed off its front. */
+  const rowCount = useRef(0)
+  const dropped = useRef(0)
   const idCounts = useRef(new Map<string, number>())
+  /** Cached Top-IDs list and when it was last re-sorted. */
+  const byIdCache = useRef<IdStat[]>([])
+  const byIdAt = useRef(0)
+  const idsCapped = useRef(false)
+  /** Last published trigger badge: an armed, silent bus must not re-render per frame. */
+  const triggerUi = useRef("")
   const firstWall = useRef<number | undefined>(undefined)
   const firstHwTs = useRef<number | undefined>(undefined)
   /** Channel-start anchors from the last start(), kept across clear() */
   const channelAnchorWall = useRef<number | undefined>(undefined)
   const channelAnchorHw = useRef<number | undefined>(undefined)
-  /** {t, bits} samples within the trailing 1s for rate + bus load */
-  const samples = useRef<Array<{ t: number; bits: number }>>([])
-  const bitrate = useRef(500000)
+  /** {t, us} bus-time samples within the trailing 1s for rate + bus load */
+  const samples = useRef<Array<{ t: number; us: number }>>([])
+  const arbBps = useRef(500000)
+  const dataBps = useRef(2000000)
+  const loopBack = useRef(false)
   const triggerFired = useRef(false)
   const triggerHits = useRef(0)
   const preRing = useRef<FrameRow[]>([])
@@ -133,7 +153,9 @@ export function useFrameStore(options?: FrameStoreOptions) {
   const dbcRef = useRef<DbcDatabase | null>(null)
   triggerRef.current = options?.trigger ?? DEFAULT_TRIGGER
   dbcRef.current = options?.dbc ?? null
-  if (options?.config?.bitrate) bitrate.current = options.config.bitrate
+  if (options?.config?.bitrate) arbBps.current = options.config.bitrate
+  if (options?.config?.dataBitrate) dataBps.current = options.config.dataBitrate
+  loopBack.current = options?.config?.loopBack ?? false
 
   /** Recompute windowed + cumulative stats at most once per animation frame. */
   const updateDerived = useCallback(() => {
@@ -143,24 +165,41 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const now = Date.now()
       const w = samples.current
       while (w.length && w[0].t < now - WINDOW_MS) w.shift()
-      const bits = w.reduce((n, s) => n + s.bits, 0)
+      const busyUs = w.reduce((n, s) => n + s.us, 0)
       const frameRate = (w.length * 1000) / WINDOW_MS
-      const busLoad = bitrate.current > 0 ? (bits / bitrate.current) * 100 : 0
-      const byId: IdStat[] = [...idCounts.current.entries()]
-        .map(([k, count]) => ({ id: k.slice(2), isExtended: k[0] === "E", count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 20)
+      // Share of the trailing window during which the bus was busy.
+      const busLoad = (busyUs / (WINDOW_MS * 1000)) * 100
+      if (now - byIdAt.current >= BY_ID_INTERVAL_MS) {
+        byIdAt.current = now
+        byIdCache.current = [...idCounts.current.entries()]
+          .map(([k, count]) => ({ id: k.slice(2), isExtended: k[0] === "E", count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 20)
+      }
       const c = counts.current
       const total = c.rx + c.tx
       setStats({
         rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, total,
+        dropped: dropped.current,
         frameRate, busLoad: Math.min(100, busLoad),
         errorRate: total ? (c.errors / total) * 100 : 0,
-        byId,
+        byId: byIdCache.current, idsCapped: idsCapped.current,
         anchorWallTime: firstWall.current,
         anchorHwTimestampUs: firstHwTs.current,
       })
     })
+  }, [])
+
+  /**
+   * Publish the trigger badge only when it changed. Every frame on an armed,
+   * not-yet-fired trigger used to build a fresh state object, which re-rendered
+   * the whole app shell per frame — exactly what the rAF flush exists to avoid.
+   */
+  const publishTrigger = useCallback((phase: TriggerState["phase"], hits: number, buffered: number) => {
+    const key = `${phase}:${hits}:${buffered}`
+    if (key === triggerUi.current) return
+    triggerUi.current = key
+    setTriggerState({ phase, hits, buffered })
   }, [])
 
   // Rate/load must decay back to zero when the bus goes silent (no new frames
@@ -170,13 +209,36 @@ export function useFrameStore(options?: FrameStoreOptions) {
     return () => window.clearInterval(id)
   }, [updateDerived])
 
+  // Flipping the Armed switch must reflect in the badge immediately — waiting
+  // for the first frame to move OFF → ARMED reads as a broken switch. Toggling
+  // either way discards the previous cycle's ring and fired state.
+  const triggerEnabled = options?.trigger.enabled ?? false
+  useEffect(() => {
+    preRing.current = []
+    triggerFired.current = false
+    triggerHits.current = 0
+    publishTrigger(triggerEnabled ? "waiting" : "off", 0, 0)
+  }, [triggerEnabled, publishTrigger])
+
   /** Append committed rows to the visible list (respecting pause). */
   const flush = useCallback(() => {
     rafId.current = 0
     const batch = pending.current
     pending.current = []
     if (paused.current) {
-      if (batch.length) frozen.current = [...frozen.current, ...batch].slice(-MAX_ROWS)
+      if (batch.length) {
+        // The frozen buffer is bounded as well, and rows trimmed off its front
+        // are gone just the same — without counting them here a capture frozen
+        // on a busy bus would resume short of frames with no truncation shown.
+        const merged = frozen.current.length ? [...frozen.current, ...batch] : batch
+        const overflow = merged.length - MAX_ROWS
+        if (overflow > 0) {
+          dropped.current += overflow
+          frozen.current = merged.slice(-MAX_ROWS)
+        } else {
+          frozen.current = merged
+        }
+      }
       return
     }
     // Unpausing must release frames buffered while paused even when the bus
@@ -184,6 +246,11 @@ export function useFrameStore(options?: FrameStoreOptions) {
     if (batch.length === 0 && frozen.current.length === 0) return
     const toAppend = frozen.current.length ? [...frozen.current, ...batch] : batch
     frozen.current = []
+    // Track the list length outside the state updater (updaters must stay
+    // pure) so rows trimmed off the front can be reported as dropped.
+    const projected = rowCount.current + toAppend.length
+    if (projected > MAX_ROWS) dropped.current += projected - MAX_ROWS
+    rowCount.current = Math.min(projected, MAX_ROWS)
     setRows((prev) => {
       const next = [...prev, ...toAppend]
       return next.length > MAX_ROWS ? next.slice(-MAX_ROWS) : next
@@ -233,10 +300,18 @@ export function useFrameStore(options?: FrameStoreOptions) {
       if (firstWall.current === undefined) firstWall.current = row.wallTime
       if (firstHwTs.current === undefined && event.timestampUs !== undefined) firstHwTs.current = event.timestampUs
       const key = `${parsed.isExtended ? "E" : "S"}:${parsed.idText}`
-      idCounts.current.set(key, (idCounts.current.get(key) ?? 0) + 1)
+      if (idCounts.current.has(key) || idCounts.current.size < MAX_TRACKED_IDS) {
+        idCounts.current.set(key, (idCounts.current.get(key) ?? 0) + 1)
+      } else {
+        idsCapped.current = true
+      }
       // Failed TX echoes never reached the bus: counting them in the windowed
       // samples would inflate frame rate and bus load with host-only traffic.
-      if (!row.txFailed) samples.current.push({ t: row.wallTime, bits: frameBits(parsed) })
+      // In loopback the adapter feeds each TX frame back as an RX copy, so the
+      // echo is skipped there to keep the frame from being sampled twice.
+      if (!row.txFailed && !(row.isEcho && loopBack.current)) {
+        samples.current.push({ t: row.wallTime, us: frameTimeUs(parsed, arbBps.current, dataBps.current) })
+      }
 
       const trg = triggerRef.current
       if (!trg.enabled) {
@@ -244,7 +319,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
           preRing.current = []
           triggerFired.current = false
           triggerHits.current = 0
-          setTriggerState({ phase: "off", hits: 0, buffered: 0 })
+          publishTrigger("off", 0, 0)
         }
       } else if (!triggerFired.current) {
         // Armed but not fired: commit nothing until the trigger fires.
@@ -253,11 +328,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
         const fire = hit && (trg.mode === "match" || triggerHits.current >= Math.max(1, trg.count))
         if (fire) {
           triggerFired.current = true
-          setTriggerState({
-            phase: "fired",
-            hits: trg.mode === "count" ? triggerHits.current : 1,
-            buffered: 0,
-          })
+          publishTrigger("fired", trg.mode === "count" ? triggerHits.current : 1, 0)
           // Release the N preceding frames plus the firing frame itself.
           for (const r of preRing.current) pending.current.push(r)
           pending.current.push(row)
@@ -265,11 +336,11 @@ export function useFrameStore(options?: FrameStoreOptions) {
         } else {
           preRing.current.push(row)
           if (preRing.current.length > trg.preTrigger) preRing.current.shift()
-          setTriggerState({
-            phase: "waiting",
-            hits: trg.mode === "count" ? triggerHits.current : hit ? 1 : 0,
-            buffered: preRing.current.length,
-          })
+          publishTrigger(
+            "waiting",
+            trg.mode === "count" ? triggerHits.current : hit ? 1 : 0,
+            preRing.current.length,
+          )
         }
         scheduleFlush()
         updateDerived()
@@ -280,7 +351,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
       scheduleFlush()
       updateDerived()
     },
-    [scheduleFlush, updateDerived],
+    [scheduleFlush, updateDerived, publishTrigger],
   )
 
   /**
@@ -293,7 +364,12 @@ export function useFrameStore(options?: FrameStoreOptions) {
     frozen.current = []
     preRing.current = []
     counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0 }
+    rowCount.current = 0
+    dropped.current = 0
     idCounts.current.clear()
+    byIdCache.current = []
+    byIdAt.current = 0
+    idsCapped.current = false
     firstWall.current = keepChannelAnchor ? channelAnchorWall.current : undefined
     firstHwTs.current = keepChannelAnchor ? channelAnchorHw.current : undefined
     if (!keepChannelAnchor) {
@@ -303,14 +379,14 @@ export function useFrameStore(options?: FrameStoreOptions) {
     samples.current = []
     triggerFired.current = false
     triggerHits.current = 0
-    setTriggerState({ phase: triggerRef.current.enabled ? "waiting" : "off", hits: 0, buffered: 0 })
+    publishTrigger(triggerRef.current.enabled ? "waiting" : "off", 0, 0)
     if (rafId.current) cancelAnimationFrame(rafId.current)
     if (derivedRaf.current) cancelAnimationFrame(derivedRaf.current)
     rafId.current = 0
     derivedRaf.current = 0
     setRows([])
     setStats(EMPTY_STATS)
-  }, [])
+  }, [publishTrigger])
 
   /**
    * Anchor the relative time axis at the moment the channel started, when the
@@ -331,8 +407,8 @@ export function useFrameStore(options?: FrameStoreOptions) {
     preRing.current = []
     triggerFired.current = false
     triggerHits.current = 0
-    setTriggerState({ phase: triggerRef.current.enabled ? "waiting" : "off", hits: 0, buffered: 0 })
-  }, [])
+    publishTrigger(triggerRef.current.enabled ? "waiting" : "off", 0, 0)
+  }, [publishTrigger])
 
   const setPaused = useCallback(
     (p: boolean) => {

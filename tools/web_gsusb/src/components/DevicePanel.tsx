@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 import { Activity, X, Gauge, Radio, TriangleAlert } from "lucide-react"
-import type { Stats } from "@/hooks/useFrameStore"
+import type { BusStatus } from "@/gsusb/busState"
+import { GS_CAN_FEATURE_GET_STATE } from "@/gsusb/protocol"
+import { MAX_TRACKED_IDS, type Stats } from "@/hooks/useFrameStore"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { Button } from "@/components/ui/button"
@@ -21,7 +23,7 @@ export interface DeviceInfo {
 interface DevicePanelProps {
   info: DeviceInfo | null
   running: boolean
-  getErrorState: (() => Promise<{ state: number; rxerr: number; txerr: number }>) | null
+  busStatus: BusStatus | null
   stats: Stats
   /** Caller controls responsive visibility; defaults to the wide-screen layout. */
   className?: string
@@ -30,31 +32,7 @@ interface DevicePanelProps {
 
 const STATE_NAMES = ["Error active", "Error warning", "Error passive", "Bus-off", "Stopped", "Sleeping"] as const
 
-export function DevicePanel({ info, running, getErrorState, stats, className = "hidden w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4 lg:flex", onClose }: DevicePanelProps) {
-  const [errState, setErrState] = useState<{ state: number; rxerr: number; txerr: number } | null>(null)
-
-  useEffect(() => {
-    if (!running || !getErrorState) {
-      setErrState(null)
-      return
-    }
-    let alive = true
-    const tick = async () => {
-      try {
-        const s = await getErrorState()
-        if (alive) setErrState(s)
-      } catch {
-        /* transient USB error, keep last reading */
-      }
-    }
-    void tick()
-    const id = window.setInterval(tick, 1000)
-    return () => {
-      alive = false
-      window.clearInterval(id)
-    }
-  }, [running, getErrorState])
-
+export function DevicePanel({ info, running, busStatus, stats, className = "hidden w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4 lg:flex", onClose }: DevicePanelProps) {
   if (!info) {
     return (
       <aside className={className}>
@@ -73,7 +51,7 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
     )
   }
 
-  const stateName = errState ? STATE_NAMES[errState.state] ?? `State ${errState.state}` : null
+  const stateName = busStatus ? STATE_NAMES[busStatus.state] ?? `State ${busStatus.state}` : null
 
   return (
     <aside className={className}>
@@ -102,17 +80,17 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
             <Activity className="size-3.5" />
             Channel stopped
           </p>
-        ) : errState ? (
+        ) : busStatus ? (
           <>
             <div className="flex items-center gap-2">
               <span className="w-20 shrink-0 text-xs text-muted-foreground">Controller</span>
-              <Badge variant={stateVariant(errState.state)}>{stateName}</Badge>
+              <Badge variant={stateVariant(busStatus.state)}>{stateName}</Badge>
             </div>
-            <ErrorBar label="TEC" value={errState.txerr} />
-            <ErrorBar label="REC" value={errState.rxerr} />
+            {busStatus.txerr !== undefined && <ErrorBar label="TEC" value={busStatus.txerr} />}
+            {busStatus.rxerr !== undefined && <ErrorBar label="REC" value={busStatus.rxerr} />}
           </>
         ) : (
-          <p className="text-xs text-muted-foreground">Reading…</p>
+          <p className="text-xs text-muted-foreground">{info.features & GS_CAN_FEATURE_GET_STATE ? "Reading…" : "Waiting for bus state events"}</p>
         )}
       </section>
 
@@ -131,7 +109,17 @@ export function DevicePanel({ info, running, getErrorState, stats, className = "
         </div>
         {stats.byId.length > 0 && (
           <div>
-            <p className="mb-1.5 text-[11px] text-muted-foreground">Top IDs by traffic</p>
+            <p className="mb-1.5 flex items-center gap-1 text-[11px] text-muted-foreground">
+              Top IDs by traffic
+              {stats.idsCapped && (
+                <span
+                  className="cursor-help"
+                  title={`More than ${MAX_TRACKED_IDS.toLocaleString()} distinct IDs were seen. Counts are capped so a long capture cannot grow without bound; these are the first ${MAX_TRACKED_IDS.toLocaleString()} IDs, and the RX/TX/ERR totals still count every frame.`}
+                >
+                  capped
+                </span>
+              )}
+            </p>
             <div className="space-y-1">
               {stats.byId.slice(0, 8).map((it) => {
                 const pct = stats.total ? (it.count / stats.total) * 100 : 0

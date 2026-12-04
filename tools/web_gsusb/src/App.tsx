@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Usb, TriangleAlert, X, CircleHelp, Sun, Moon, CirclePause, CirclePlay, Activity } from "lucide-react"
-import { GsUsbDevice, parseUsbId, type FrameListener } from "@/gsusb/device"
-import {
-  GS_CAN_FEATURE_HW_TIMESTAMP,
-  GS_CAN_FEATURE_LISTEN_ONLY,
-  GS_CAN_FEATURE_LOOP_BACK,
-  GS_CAN_FEATURE_ONE_SHOT,
-  GS_CAN_FEATURE_PRESUME_ACK,
-  GS_CAN_FEATURE_TRIPLE_SAMPLE,
-} from "@/gsusb/protocol"
+import { Usb, TriangleAlert, X, CircleHelp, Sun, Moon, CirclePause, CirclePlay, Activity, FileCode2 } from "lucide-react"
+import { GsUsbDevice, parseUsbId } from "@/gsusb/device"
+import { BUS_OFF, ChannelBusState, type BusStatus } from "@/gsusb/busState"
+import { GS_CAN_FEATURE_GET_STATE } from "@/gsusb/protocol"
 import { parseCanutils, requestToIdAndData } from "@/gsusb/parse"
 import { parseDbc, type DbcDatabase } from "@/gsusb/dbc"
 import { useFrameStore } from "@/hooks/useFrameStore"
@@ -17,12 +11,16 @@ import { useMediaQuery } from "@/hooks/useMediaQuery"
 import { Toolbar, type ChannelConfig } from "@/components/Toolbar"
 import { FrameTable, DEFAULT_WIDTHS, type ColumnWidths } from "@/components/FrameTable"
 import { FilterBar } from "@/components/FilterBar"
-import { SendBar, type SendResult, type SendHistoryEntry } from "@/components/SendBar"
+import { SendBar, type SendResult, type SendProgress, type SendHistoryEntry } from "@/components/SendBar"
 import { DevicePanel, type DeviceInfo } from "@/components/DevicePanel"
 import { DbcManager } from "@/components/DbcManager"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
-import { DEFAULT_FILTER, DEFAULT_TRIGGER, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
+import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
+import { effectiveConfig } from "@/lib/channelConfig"
+
+/** How long a channel may stay silent before the missing-ACK hint fires. */
+const NO_ACK_HINT_MS = 5000
 
 /** Menuconfig defaults. A blank pair is not sent to the browser chooser. */
 const DEFAULT_USB_ID = { vid: "303a", pid: "4020" }
@@ -64,19 +62,33 @@ export default function App() {
   const [trigger, setTrigger] = usePersistentState<TriggerConfig>("trigger", DEFAULT_TRIGGER)
   const [widths, setWidths] = usePersistentState<ColumnWidths>("colwidths", DEFAULT_WIDTHS)
   const [sendHistory, setSendHistory] = usePersistentState<SendHistoryEntry[]>("sendhistory", [])
-  const [dbcText, setDbcText] = usePersistentState<string>("dbc", "")
+  const [dbcText, setDbcText] = usePersistentState<string>("dbc", "", () =>
+    showNotice("Storage quota exceeded — the DBC stays loaded for this session but will not survive a reload.", 10000, "dbc"))
   const [dbcFileName, setDbcFileName] = usePersistentState<string>("dbcname", "")
 
   const [connected, setConnected] = useState(false)
   const [running, setRunning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ msg: string; icon: "usb" | "dbc" } | null>(null)
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null)
   const [paused, setPaused] = useState(false)
   const [deviceOpen, setDeviceOpen] = useState(false)
   const [clockOffsetUs, setClockOffsetUs] = useState<number | undefined>(undefined)
   const deviceRef = useRef<GsUsbDevice | null>(null)
+  const sessionRef = useRef<ChannelBusState | null>(null)
+  /** The missing-ACK hint fires at most once per channel session. */
+  const noAckHinted = useRef(false)
+  const [busStatus, setBusStatus] = useState<BusStatus | null>(null)
+  /**
+   * Capability-masked settings the running session actually uses — what
+   * `startOptions()` put in MODE START. The frame store needs these rather than
+   * the persisted preference: a saved loopback flag the adapter does not
+   * support would keep it discarding TX echoes that really are on the wire.
+   */
+  const [activeConfig, setActiveConfig] = useState<ChannelConfig | null>(null)
+  /** Sending is refused by the driver after a lost echo; needs a restart. */
+  const [txStalled, setTxStalled] = useState(false)
   const wide = useMediaQuery("(min-width: 1024px)")
 
   const dbc = useMemo<DbcDatabase | null>(() => {
@@ -89,12 +101,16 @@ export default function App() {
   }, [dbcText])
 
   const { rows, stats, triggerState, push, clear, seedAnchor, setPaused: setFramePaused, armTrigger } = useFrameStore({
-    trigger, dbc, config,
+    trigger, dbc, config: activeConfig ?? config,
   })
 
   // Filtering is a pure view over the full capture; computed once and shared by
   // the filter bar (count), the table and the "export filtered" action.
   const filteredRows = useMemo(() => rows.filter((r) => matchesFilter(r, filter, r.dbcText)), [rows, filter])
+  // Stable identity: FrameRowView rows are memoised and a fresh object here
+  // would defeat that on every app render.
+  const mergedWidths = useMemo(() => ({ ...DEFAULT_WIDTHS, ...widths }), [widths])
+  const filterActive = useMemo(() => isFilterActive(filter), [filter])
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark")
@@ -108,32 +124,49 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const frameListener = useMemo<FrameListener>(() => (frame) => push(frame), [push])
+  const endSession = useCallback(() => {
+    sessionRef.current?.close()
+    sessionRef.current = null
+    setBusStatus(null)
+    setActiveConfig(null)
+    setTxStalled(false)
+    noAckHinted.current = false
+  }, [])
+
+  // Transient notices (DBC loaded, invalid VID/PID) fade on their own; the
+  // hot-unplug notice stays until dismissed.
+  const noticeTimer = useRef<number | undefined>(undefined)
+  const showNotice = useCallback((msg: string, autoHideMs?: number, icon: "usb" | "dbc" = "usb") => {
+    window.clearTimeout(noticeTimer.current)
+    setNotice({ msg, icon })
+    noticeTimer.current = autoHideMs ? window.setTimeout(() => setNotice(null), autoHideMs) : undefined
+  }, [])
+  const hideNotice = useCallback(() => {
+    window.clearTimeout(noticeTimer.current)
+    setNotice(null)
+  }, [])
 
   const startOptions = useCallback(
-    (dev: GsUsbDevice) => {
-      // Persisted settings may come from a different adapter. Mask against the
-      // connected device's capabilities so MODE START is never sent a flag
-      // the firmware does not advertise.
-      const f = dev.btConst.feature
-      const has = (bit: number) => (f & bit) !== 0
-      return {
-        channel: config.channel ?? 0,
-        bitrate: config.bitrate,
-        dataBitrate: config.dataBitrate,
-        fd: config.fd && dev.fdCapable,
-        listenOnly: config.listenOnly && has(GS_CAN_FEATURE_LISTEN_ONLY),
-        loopBack: config.loopBack && has(GS_CAN_FEATURE_LOOP_BACK),
-        presumeAck: !!config.presumeAck && has(GS_CAN_FEATURE_PRESUME_ACK),
-        oneShot: config.oneShot && has(GS_CAN_FEATURE_ONE_SHOT),
-        tripleSample: config.tripleSample && has(GS_CAN_FEATURE_TRIPLE_SAMPLE),
-        hwTimestamp: config.hwTimestamp && has(GS_CAN_FEATURE_HW_TIMESTAMP),
-      }
-    },
+    (dev: GsUsbDevice) =>
+      effectiveConfig(config, {
+        features: dev.btConst.feature,
+        fdCapable: dev.fdCapable,
+        channels: dev.icount + 1,
+      }),
     [config],
   )
 
+  // What the composer offers has to follow the settings that will actually be
+  // sent, so it reads the same masked values as startOptions(): an unsupported
+  // listen-only / FD checkbox stays visually off while the saved flag is still
+  // true, and neither may enable a mode MODE START would have dropped.
+  const uiConfig = useMemo(
+    () => (deviceInfo ? effectiveConfig(config, deviceInfo) : null),
+    [config, deviceInfo],
+  )
+
   const resetConnectionState = useCallback(() => {
+    endSession()
     deviceRef.current = null
     setConnected(false)
     setRunning(false)
@@ -142,61 +175,96 @@ export default function App() {
     // A new session must not inherit the previous adapter's capture/stats or
     // channel-start anchor (a plain Clear keeps the latter).
     clear(false)
-  }, [clear])
+  }, [clear, endSession])
 
-  const handleConnect = useCallback(async () => {
+  const startChannel = useCallback(async (dev: GsUsbDevice) => {
+    const options = startOptions(dev)
+    if (await dev.start({
+      ...options,
+      onStarted: ({ timestampUs, wallTime }) => {
+        if (deviceRef.current !== dev) return
+        endSession()
+        sessionRef.current = new ChannelBusState(options.channel, (dev.btConst.feature & GS_CAN_FEATURE_GET_STATE) !== 0)
+        // Runs before any frame from this session can be delivered.
+        setActiveConfig(options)
+        seedAnchor(timestampUs, wallTime)
+      },
+    }) && deviceRef.current === dev && sessionRef.current) {
+      setRunning(true)
+      setClockOffsetUs(dev.clockOffset)
+    }
+  }, [endSession, startOptions, seedAnchor])
+
+  const handleConnect = useCallback(async (forcePicker = false) => {
     setBusy(true)
     setError(null)
     setNotice(null)
+    const vendorId = parseUsbId(customUsbId.vid)
+    const productId = parseUsbId(customUsbId.pid)
+    const custom = vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined
+    // A malformed pair would otherwise be left out of the picker silently,
+    // and the user's adapter "mysteriously" does not appear in the list.
+    if (!custom && (customUsbId.vid.trim() || customUsbId.pid.trim())) {
+      showNotice(`VID "${customUsbId.vid.trim()}" / PID "${customUsbId.pid.trim()}" is not a 1–4 digit hex pair — it was left out of the device picker.`, 8000)
+    }
     let dev: GsUsbDevice | null = null
     try {
-      const vendorId = parseUsbId(customUsbId.vid)
-      const productId = parseUsbId(customUsbId.pid)
-      dev = await GsUsbDevice.requestPair(vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined)
-      dev.onFrame(frameListener)
-      dev.onError((message) => setError(message ?? null))
-      deviceRef.current = dev
+      // Skip the browser picker when exactly one granted adapter matches:
+      // reconnecting after an unplug or page reload should not require
+      // re-selecting the only device in the list.
+      if (!forcePicker) dev = await GsUsbDevice.reconnectGranted(custom)
+      if (!dev) dev = await GsUsbDevice.requestPair(custom)
+      const opened = dev
+      opened.onFrame((frame) => {
+        if (deviceRef.current !== opened) return
+        const session = sessionRef.current
+        if (session?.observe(frame)) setBusStatus(session.status)
+        push(frame)
+      })
+      opened.onError((message) => setError(message ?? null))
+      deviceRef.current = opened
       setDeviceInfo({
-        productName: dev.productName,
-        serialNumber: dev.serialNumber,
-        swVersion: dev.swVersion,
-        hwVersion: dev.hwVersion,
-        channels: dev.icount + 1,
-        features: dev.btConst.feature,
-        fdCapable: dev.fdCapable,
-        fclkCan: dev.btConst.fclkCan,
+        productName: opened.productName,
+        serialNumber: opened.serialNumber,
+        swVersion: opened.swVersion,
+        hwVersion: opened.hwVersion,
+        channels: opened.icount + 1,
+        features: opened.btConst.feature,
+        fdCapable: opened.fdCapable,
+        fclkCan: opened.btConst.fclkCan,
       })
       setConnected(true)
-      const started = await dev.start({
-        ...startOptions(dev),
-        // Runs inside start(), before any frame is delivered. Seeding after
-        // the await loses the race to a fast first echo.
-        onStarted: ({ timestampUs, wallTime }) => seedAnchor(timestampUs, wallTime),
-      })
-      // A superseded start resolves without starting a channel; only the
-      // committed session may drive the UI state.
-      if (started) {
-        setRunning(true)
-        setClockOffsetUs(dev.clockOffset)
+      try {
+        await startChannel(opened)
+      } catch (e) {
+        // Keep the connection: an unreachable bitrate or a refused MODE START
+        // is something the user fixes in place and retries with Start — not
+        // something that should eject the device back to the picker.
+        setError(e instanceof Error ? e.message : String(e))
       }
     } catch (e) {
       if (dev) await dev.disconnect().catch(() => {})
-      setError(e instanceof Error ? (e.name === "NotFoundError" ? "No device selected" : e.message) : String(e))
+      // Dismissing the browser picker is a user choice, not a failure.
+      if (!(e instanceof Error && e.name === "NotFoundError")) {
+        setError(e instanceof Error ? e.message : String(e))
+      }
       resetConnectionState()
     } finally {
       setBusy(false)
     }
-  }, [customUsbId.vid, customUsbId.pid, frameListener, startOptions, resetConnectionState, seedAnchor])
+  }, [customUsbId.vid, customUsbId.pid, push, startChannel, resetConnectionState, showNotice])
 
   const handleDisconnect = useCallback(async () => {
     setBusy(true)
+    endSession()
+    setRunning(false)
     try {
       await deviceRef.current?.disconnect()
     } finally {
       resetConnectionState()
       setBusy(false)
     }
-  }, [resetConnectionState])
+  }, [endSession, resetConnectionState])
 
   // Device hot-unplug: clear state and inform the user immediately instead of
   // waiting for the next send/read to fail.
@@ -209,11 +277,11 @@ export default function App() {
       void dev.disconnect().catch(() => {})
       resetConnectionState()
       setError(null)
-      setNotice("USB device disconnected — capture stopped. Reconnect the adapter to resume.")
+      showNotice("USB device disconnected — capture stopped. Reconnect the adapter to resume.")
     }
     navigator.usb.addEventListener("disconnect", onUsbDisconnect)
     return () => navigator.usb.removeEventListener("disconnect", onUsbDisconnect)
-  }, [connected, resetConnectionState])
+  }, [connected, resetConnectionState, showNotice])
 
   const handleStart = useCallback(async () => {
     const dev = deviceRef.current
@@ -221,43 +289,78 @@ export default function App() {
     setBusy(true)
     setError(null)
     try {
-      const started = await dev.start({
-        ...startOptions(dev),
-        onStarted: ({ timestampUs, wallTime }) => seedAnchor(timestampUs, wallTime),
-      })
-      if (started) {
-        setRunning(true)
-        setClockOffsetUs(dev.clockOffset)
-      }
+      await startChannel(dev)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
-  }, [startOptions, seedAnchor])
+  }, [startChannel])
 
   const handleStop = useCallback(async () => {
     const dev = deviceRef.current
     if (!dev) return
     setBusy(true)
+    endSession()
+    setRunning(false)
     try {
-      const stopped = await dev.stop()
-      // A newer start may have won while RESET was in flight; the device is
-      // still running then, so leave the UI state alone.
-      if (stopped) setRunning(false)
+      await dev.stop()
+    } catch (e) {
+      // The UI is stopped either way, but the adapter may still be streaming
+      // into a deaf host — say how to get back to a known state.
+      const msg = e instanceof Error ? e.message : String(e)
+      setError(`${msg} — the channel may still be active on the adapter; use Disconnect to reset it`)
+    } finally {
+      setBusy(false)
+    }
+  }, [endSession])
+
+  // Bus-off recovery in one click (`ip link set can0 restart` equivalent):
+  // the controller stays deaf until the channel is started again. A failing
+  // RESET is irrelevant here — the START right after re-initialises anyway.
+  const handleRestart = useCallback(async () => {
+    const dev = deviceRef.current
+    if (!dev) return
+    setBusy(true)
+    setError(null)
+    endSession()
+    setRunning(false)
+    try {
+      await dev.stop().catch(() => {})
+      await startChannel(dev)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [endSession, startChannel])
 
   const handleSend = useCallback(
-    async (lines: string[], count: number, intervalMs: number, signal: AbortSignal): Promise<SendResult> => {
-      let sent = 0
+    async (
+      lines: string[],
+      count: number,
+      intervalMs: number,
+      signal: AbortSignal,
+      onProgress: (p: SendProgress) => void,
+    ): Promise<SendResult> => {
+      let error: string | undefined
+      const session = sessionRef.current
+      const dev = deviceRef.current
+      if (!session || !dev || session.sendSignal.aborted) {
+        return { sent: 0, confirmed: 0, failed: 0, unconfirmed: 0, aborted: true, abortReason: "channel" }
+      }
+      const sendSignal = AbortSignal.any([signal, session.sendSignal])
+      const total = count * lines.length
+      // Accounting is scoped to this burst. Echoes still outstanding from an
+      // earlier, aborted one belong to it, so they can never be reported as
+      // confirmations of frames this burst has not sent yet.
+      const burst = dev.beginTxBurst()
+      const report = () => {
+        const s = burst.stats
+        onProgress({ sent: s.sent, confirmed: s.confirmed, failed: s.failed, unconfirmed: s.lost, total })
+      }
+      const offBurst = burst.subscribe(report)
       try {
-        const dev = deviceRef.current
-        if (!dev || !running) throw new Error("Channel is not running")
         // Parse every line up front so a syntax error fails before any frame leaves.
         const reqs = lines.map((line) => {
           const req = parseCanutils(line)
@@ -265,28 +368,107 @@ export default function App() {
           if (req.isFd && !config.fd) throw new Error("Enable CAN FD on the channel before sending FD frames")
           return { ...requestToIdAndData(req), isFd: req.isFd, brs: req.brs }
         })
-        for (let i = 0; i < count; i++) {
-          if (signal.aborted) break
-          for (let j = 0; j < reqs.length; j++) {
-            if (signal.aborted) break
+        for (let i = 0; i < count && !sendSignal.aborted; i++) {
+          for (let j = 0; j < reqs.length && !sendSignal.aborted; j++) {
             const { canId, data, dlc, isFd, brs } = reqs[j]
-            await dev.send(canId, data, { fd: isFd, brs, dlc })
-            sent++
-            if (intervalMs > 0 && (j < reqs.length - 1 || i < count - 1)) await abortableSleep(intervalMs, signal)
+            await dev.send(canId, data, { fd: isFd, brs, dlc }, sendSignal)
+            report()
+            if (intervalMs > 0 && (j < reqs.length - 1 || i < count - 1)) await abortableSleep(intervalMs, sendSignal)
           }
         }
+        // Do not end the burst while echoes are still outstanding: the final
+        // tally should include the last frames' confirmations. Bounded by the
+        // device's echo timeout so a silent adapter cannot hang the UI, and cut
+        // short by Stop or a channel teardown so the composer follows at once.
+        if (!sendSignal.aborted && burst.stats.sent > 0) await dev.waitTxAcks(sendSignal)
+        report()
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        // Send errors belong next to the composer, not in a page-top banner.
+        if (!sendSignal.aborted) error = e instanceof Error ? e.message : String(e)
+      } finally {
+        offBurst()
+        burst.close()
+        // A lost echo blocks the TX path until the channel is restarted; show
+        // that where the restart button lives.
+        setTxStalled(dev.txBlocked)
       }
-      return { sent, aborted: signal.aborted }
+      const s = burst.stats
+      return {
+        sent: s.sent,
+        confirmed: s.confirmed,
+        failed: s.failed,
+        // Everything not accounted for by an echo: lost (timed out) or still
+        // in flight when the burst was aborted or the channel torn down.
+        unconfirmed: Math.max(0, s.sent - s.confirmed - s.failed),
+        aborted: sendSignal.aborted,
+        abortReason: sendSignal.aborted ? (signal.aborted ? "user" : "channel") : undefined,
+        error,
+      }
     },
-    [running, config.fd],
+    [config.fd],
   )
 
-  const getErrorState = useMemo(() => {
-    if (!connected) return null
-    return () => deviceRef.current!.readErrorState()
-  }, [connected])
+  // The most common bench mistake looks exactly like a broken adapter: nothing
+  // else on the bus to ACK, so every send waits for an echo that never arrives
+  // and the TX path ends up blocked. Say so up front instead of after a 2 s
+  // timeout and a forced restart.
+  const statsRef = useRef(stats)
+  useEffect(() => {
+    statsRef.current = stats
+  }, [stats])
+  useEffect(() => {
+    if (!running || !uiConfig || uiConfig.listenOnly || uiConfig.presumeAck) return
+    if (noAckHinted.current) return
+    const timer = window.setTimeout(() => {
+      const s = statsRef.current
+      // Error frames are not traffic — an un-ACKed send shows up as one, so
+      // counting them as "the bus is alive" would hide this exact case. A
+      // confirmed TX echo does prove another node: that node ACKed the frame.
+      if (s.rx - s.errors > 0 || s.tx - s.txFailed > 0) return
+      noAckHinted.current = true
+      showNotice(
+        "Nothing has been received since the channel started. If this node is alone on the bus there is nobody to ACK a transmission, so sends will time out and block the TX path. Single-node bench? Stop, enable Presume ACK (and Loopback to see your own frames) under Advanced, then Start.",
+        12000,
+      )
+    }, NO_ACK_HINT_MS)
+    return () => window.clearTimeout(timer)
+  }, [running, uiConfig, showNotice])
+
+  // A row's resend action fills the composer; the nonce makes resending the
+  // same frame twice re-apply instead of being swallowed by an unchanged prop.
+  const injectNonce = useRef(0)
+  const [composerInject, setComposerInject] = useState<{ text: string; nonce: number } | null>(null)
+  const resendFrame = useCallback((text: string) => {
+    injectNonce.current++
+    setComposerInject({ text, nonce: injectNonce.current })
+  }, [])
+
+  useEffect(() => {
+    const dev = deviceRef.current
+    const session = sessionRef.current
+    if (!running || !dev || !session?.canPoll) return
+    let active = true
+    let timer: number | undefined
+    const poll = async () => {
+      if (!active || sessionRef.current !== session) return
+      const revision = session.revision
+      try {
+        const status = await dev.readErrorState()
+        if (active && sessionRef.current === session && session.applyPoll(status, revision)) {
+          setBusStatus(session.status)
+        }
+      } catch {
+        // Keep a known bus-off state if the control request fails.
+      } finally {
+        if (active && sessionRef.current === session) timer = window.setTimeout(poll, 1000)
+      }
+    }
+    void poll()
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [running, deviceInfo])
 
   const togglePause = useCallback(
     (p: boolean) => {
@@ -314,22 +496,24 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      sessionRef.current?.close()
+      window.clearTimeout(noticeTimer.current)
       void deviceRef.current?.disconnect().catch(() => {})
     }
   }, [])
 
   const panelClass = "flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4"
-  const panelProps = { info: deviceInfo, running, getErrorState, stats }
-  // Persisted listen-only is masked by the connected adapter, same as MODE
-  // START. An unsupported checkbox stays visually off but the saved flag can
-  // still be true; the composer has to follow the flag that was actually sent.
-  const listenOnlyActive = config.listenOnly && ((deviceInfo?.features ?? 0) & GS_CAN_FEATURE_LISTEN_ONLY) !== 0
-  // Same masking for CAN FD: startOptions() drops the FD mode when the adapter
-  // does not advertise it, so the composer must not offer FD syntax either.
-  const fdActive = config.fd && (deviceInfo?.fdCapable ?? false)
-  const fdHint = config.fd && deviceInfo && !deviceInfo.fdCapable
-    ? "This adapter does not support CAN FD — FD syntax is disabled"
-    : undefined
+  const panelProps = { info: deviceInfo, running, busStatus, stats }
+  const busOff = busStatus?.state === BUS_OFF
+  const listenOnlyActive = uiConfig?.listenOnly ?? false
+  const fdActive = uiConfig?.fd ?? false
+  const fdHint = !deviceInfo
+    ? undefined
+    : !deviceInfo.fdCapable
+      ? "This adapter does not support CAN FD — FD syntax is disabled"
+      : !config.fd
+        ? "CAN FD is off on the channel — enable it in the toolbar to send FD frames"
+        : undefined
 
   return (
     <TooltipProvider>
@@ -352,7 +536,7 @@ export default function App() {
             )}
             {paused && (
               <span className="flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-1 font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                VIEW FROZEN · recording
+                {running ? "VIEW FROZEN · recording" : "VIEW FROZEN"}
               </span>
             )}
             {connected && (
@@ -403,9 +587,29 @@ export default function App() {
         )}
         {notice && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300">
-            <Usb className="size-3.5 shrink-0" />
-            <span className="flex-1">{notice}</span>
-            <Button variant="ghost" size="icon-sm" className="size-6" onClick={() => setNotice(null)} aria-label="Dismiss notice"><X className="size-3" /></Button>
+            {notice.icon === "dbc" ? <FileCode2 className="size-3.5 shrink-0" /> : <Usb className="size-3.5 shrink-0" />}
+            <span className="flex-1">{notice.msg}</span>
+            <Button variant="ghost" size="icon-sm" className="size-6" onClick={hideNotice} aria-label="Dismiss notice"><X className="size-3" /></Button>
+          </div>
+        )}
+        {running && busOff && (
+          <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
+            <TriangleAlert className="size-3.5 shrink-0" />
+            <span className="flex-1">Bus-off — the controller stopped participating on the bus. Check wiring, termination and bitrate, then restart the channel.</span>
+            <Button variant="outline" size="sm" className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy} onClick={() => void handleRestart()}>
+              Restart channel
+            </Button>
+          </div>
+        )}
+        {running && !busOff && txStalled && (
+          <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
+            <TriangleAlert className="size-3.5 shrink-0" />
+            <span className="flex-1">A sent frame was never echoed — the adapter may still be retransmitting it, so sending stays blocked to keep its TX queue from overflowing. If nothing else is on the bus to ACK it, Stop, enable Presume ACK (Advanced), then Start again.</span>
+            <Button variant="outline" size="sm" className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy} onClick={() => void handleRestart()}>
+              Restart channel
+            </Button>
           </div>
         )}
 
@@ -429,7 +633,7 @@ export default function App() {
             <DbcManager
               dbc={dbc}
               fileName={dbcFileName}
-              onLoad={(parsed, name, text) => { setDbcText(text); setDbcFileName(name); setNotice(`DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`) }}
+              onLoad={(parsed, name, text) => { setDbcText(text); setDbcFileName(name); showNotice(`DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`, 6000, "dbc") }}
               onClear={() => { setDbcText(""); setDbcFileName("") }}
               onError={setError}
             />
@@ -453,6 +657,7 @@ export default function App() {
               rows={filteredRows}
               allRows={rows}
               stats={stats}
+              trigger={triggerState}
               onClear={clear}
               paused={paused}
               running={running}
@@ -460,16 +665,21 @@ export default function App() {
               customVid={customUsbId.vid}
               customPid={customUsbId.pid}
               dbcLoaded={dbc !== null}
-              widths={{ ...DEFAULT_WIDTHS, ...widths }}
+              showChannel={(deviceInfo?.channels ?? 1) > 1}
+              filterActive={filterActive}
+              widths={mergedWidths}
               onWidthsChange={setWidths}
               clockOffsetUs={clockOffsetUs}
+              onResend={resendFrame}
             />
             <SendBar
               fdEnabled={fdActive}
               fdHint={fdHint}
-              disabled={!running || listenOnlyActive}
-              hint={running && listenOnlyActive ? "Listen-only mode — a monitor never transmits, sending is disabled" : undefined}
+              disabled={!running || listenOnlyActive || busOff}
+              hint={running && busOff ? "Bus-off — restart the channel to resume sending"
+                : running && listenOnlyActive ? "Listen-only mode — a monitor never transmits, sending is disabled" : undefined}
               onSend={handleSend}
+              inject={composerInject}
               history={sendHistory}
               onHistoryChange={setSendHistory}
             />

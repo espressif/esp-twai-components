@@ -11,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 import type { CaptureFilter, TriggerConfig, Direction } from "@/lib/filter"
 import type { TriggerState } from "@/hooks/useFrameStore"
-import { DEFAULT_FILTER } from "@/lib/filter"
+import { DEFAULT_FILTER, isFilterActive } from "@/lib/filter"
 
 interface FilterBarProps {
   filter: CaptureFilter
@@ -36,9 +36,7 @@ export function FilterBar({
   const [open, setOpen] = useState(false)
   const patchFilter = (p: Partial<CaptureFilter>) => onFilterChange({ ...filter, ...p })
   const patchTrigger = (p: Partial<TriggerConfig>) => onTriggerChange({ ...trigger, ...p })
-  const active =
-    (filter.text || filter.idMin || filter.idMax || filter.idMask || filter.direction !== "all" ||
-      filter.dlcMin > 0 || filter.dlcMax < 15 || filter.exclude) ? true : false
+  const active = isFilterActive(filter)
 
   return (
     <div className="shrink-0 border-b bg-card">
@@ -194,6 +192,7 @@ function HexField({ label, value, onChange, placeholder, disabled, wide }: {
         value={value}
         disabled={disabled}
         placeholder={placeholder}
+        title="Hexadecimal, 0x prefix optional — “10” means 0x10 (sixteen), not ten"
         onChange={(e) => onChange(e.target.value)}
       />
     </div>

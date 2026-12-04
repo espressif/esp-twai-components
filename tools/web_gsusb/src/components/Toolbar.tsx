@@ -51,7 +51,8 @@ interface ToolbarProps {
   customVid: string
   customPid: string
   onCustomIdChange: (patch: { vid?: string; pid?: string }) => void
-  onConnect: () => void
+  /** Connect, reusing a granted device when possible; true forces the picker. */
+  onConnect: (forcePicker?: boolean) => void
   onDisconnect: () => void
   onStart: () => void
   onStop: () => void
@@ -86,10 +87,23 @@ export function Toolbar({
   return (
     <div className="shrink-0 border-b bg-card">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-        <Button variant={connected ? "outline" : "default"} onClick={connected ? onDisconnect : onConnect} disabled={busy}>
-          <Usb />
-          {connected ? "Disconnect" : "Connect"}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button variant={connected ? "outline" : "default"} onClick={connected ? () => onDisconnect() : () => onConnect()} disabled={busy}>
+            <Usb />
+            {connected ? "Disconnect" : "Connect"}
+          </Button>
+          {!connected && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" onClick={() => onConnect(true)} disabled={busy}
+                  aria-label="Choose a device in the browser picker">
+                  <ChevronDown className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Always show the browser device picker — e.g. to switch to another adapter</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
         <UsbIdField label="VID" value={customVid} onChange={(vid) => onCustomIdChange({ vid })} />
         <UsbIdField label="PID" value={customPid} onChange={(pid) => onCustomIdChange({ pid })} />
 
