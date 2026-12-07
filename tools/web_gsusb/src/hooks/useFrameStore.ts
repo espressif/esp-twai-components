@@ -47,7 +47,14 @@ export interface Stats {
   tx: number
   /** host frames the adapter failed to put on the bus (echoed with TX_FAILED) */
   txFailed: number
+  /** CAN error frames (CAN_ERR_FLAG) — adapter overflows are counted separately */
   errors: number
+  /**
+   * Frames the *adapter* reported it dropped (GS_CAN_FLAG_OVERFLOW). This is
+   * the only evidence that the capture is incomplete for a reason other than
+   * the list window: the device says its FIFO overflowed, but not by how much.
+   */
+  overflows: number
   total: number
   /** cumulative rows trimmed off the front of the MAX_ROWS list window */
   dropped: number
@@ -98,7 +105,7 @@ export const MAX_TRACKED_IDS = 2048
 /** Top IDs is a slow-changing view; re-sorting it per frame is wasted work. */
 const BY_ID_INTERVAL_MS = 500
 const EMPTY_STATS: Stats = {
-  rx: 0, tx: 0, txFailed: 0, errors: 0, total: 0, dropped: 0,
+  rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0, total: 0, dropped: 0,
   frameRate: 0, busLoad: 0, errorRate: 0, byId: [], idsCapped: false,
 }
 
@@ -124,7 +131,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
   const derivedRaf = useRef(0)
   const seq = useRef(0)
   const paused = useRef(false)
-  const counts = useRef({ rx: 0, tx: 0, txFailed: 0, errors: 0 })
+  const counts = useRef({ rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0 })
   /** Mirror of the committed list length, and rows trimmed off its front. */
   const rowCount = useRef(0)
   const dropped = useRef(0)
@@ -179,7 +186,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const c = counts.current
       const total = c.rx + c.tx
       setStats({
-        rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, total,
+        rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, overflows: c.overflows, total,
         dropped: dropped.current,
         frameRate, busLoad: Math.min(100, busLoad),
         errorRate: total ? (c.errors / total) * 100 : 0,
@@ -296,7 +303,12 @@ export function useFrameStore(options?: FrameStoreOptions) {
       if (row.isEcho) c.tx++
       else c.rx++
       if (row.txFailed) c.txFailed++
-      if (parsed.isError || parsed.overflow) c.errors++
+      // GS_CAN_FLAG_OVERFLOW rides on a normal frame and reports the
+      // adapter's own FIFO loss, not a bus error: it counts only in the
+      // dedicated overflow counter, so ERR and the error rate keep
+      // describing CAN error frames, exactly as the README lists them.
+      if (parsed.isError) c.errors++
+      if (parsed.overflow) c.overflows++
       if (firstWall.current === undefined) firstWall.current = row.wallTime
       if (firstHwTs.current === undefined && event.timestampUs !== undefined) firstHwTs.current = event.timestampUs
       const key = `${parsed.isExtended ? "E" : "S"}:${parsed.idText}`
@@ -363,7 +375,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
     pending.current = []
     frozen.current = []
     preRing.current = []
-    counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0 }
+    counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0 }
     rowCount.current = 0
     dropped.current = 0
     idCounts.current.clear()

@@ -68,7 +68,8 @@ export function isFilterActive(f: CaptureFilter): boolean {
   )
 }
 
-/** Parse a hex (or 0x-prefixed / decimal) ID. Returns NaN when empty/invalid. */
+/** Parse an ID: 0x-prefixed or bare hex (bare "10" is 0x10), decimal only for
+ *  strings containing non-hex digits, e.g. "99". Returns NaN when empty. */
 export function parseId(text: string): number {
   const t = text.trim()
   if (!t) return NaN

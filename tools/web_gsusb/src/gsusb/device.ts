@@ -8,12 +8,10 @@
  */
 
 import {
-  CAN_DLC_TO_LEN,
   ECHO_ID_RX,
   GS_CAN_FLAG_TX_FAILED,
   GS_CAN_FEATURE_FD,
   GS_CAN_FEATURE_HW_TIMESTAMP,
-  GS_CAN_FLAG_FD,
   GS_CAN_MODE,
   GS_CAN_MODE_FD,
   GS_CAN_MODE_HW_TIMESTAMP,
@@ -25,15 +23,22 @@ import {
   GS_USB_BREQ,
   GS_HOST_FRAME_CLASSIC_SIZE,
   GS_HOST_FRAME_FD_SIZE,
-  GS_HOST_FRAME_FD_TS_SIZE,
   GS_HOST_FRAME_HEADER_SIZE,
 } from "./protocol"
+import { FrameReassembler, maxFrameSize, type WireFrame } from "./framing"
+import { bittimingConstFrom, calcBittiming, type Bittiming } from "./bittiming"
 
-/** Maximum accepted deviation from the requested bitrate. */
-const MAX_BITRATE_ERROR = 0.01
-/** Conventional CAN sample-point window. Outside it, phase tolerance suffers. */
-const SAMPLE_POINT_MIN = 70
-const SAMPLE_POINT_MAX = 90
+/**
+ * Outstanding bulk IN transfers per read pipeline. The kernel driver keeps 30
+ * URBs in flight (GS_MAX_RX_URBS). WebUSB cannot queue a transfer without
+ * JavaScript running to submit it, so this is the only lever against a
+ * main-thread stall: a GC pause or a 5,000-row re-render must not leave the
+ * adapter's FIFO undrained, because the device can report that it overflowed
+ * but never how many frames it dropped. Eight covers a stall of several frame
+ * times at a saturated bus without making every read of a quiet bus cost eight
+ * round-trips of latency.
+ */
+const RX_PIPELINE_DEPTH = 8
 
 /**
  * Outstanding un-echoed TX cap. Every gs_usb adapter echoes a host frame once
@@ -53,36 +58,49 @@ const ECHO_TIMEOUT_MS = 2000
 const TX_SUSPENDED_MSG =
   "A sent frame was never echoed — the adapter may still be retransmitting it, so its TX slot cannot be reused. Restart the channel before sending again."
 
-/** Names control requests in user-facing errors instead of raw bReq numbers. */
-const BREQ_NAMES: Record<number, string> = {
-  0: "HOST_FORMAT",
-  1: "SET_BITTIMING",
-  2: "MODE",
-  3: "BERR",
-  4: "GET_BT_CONST",
-  5: "DEVICE_CONFIG",
-  6: "TIMESTAMP",
-  7: "IDENTIFY",
-  8: "GET_USER_ID",
-  9: "SET_USER_ID",
-  10: "SET_DATA_BITTIMING",
-  11: "GET_BT_CONST_EXT",
-  12: "SET_TERMINATION",
-  13: "GET_TERMINATION",
-  14: "GET_STATE",
-  15: "SET_FILTER",
-  16: "GET_FILTER",
-}
+/**
+ * Control-request names in user-facing errors, derived from the enum so a
+ * newly added bReq cannot be forgotten in a second, hand-written table.
+ * Numeric enum members map value -> name; the reverse mapping is filtered out.
+ */
+const BREQ_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
+  Object.entries(GS_USB_BREQ)
+    .filter(([, name]) => typeof name === "string")
+    .map(([value, name]) => [Number(value), name as string]),
+)
 
 function breqName(breq: GS_USB_BREQ): string {
   return BREQ_NAMES[breq] ?? `control request ${breq}`
 }
 
-/** IN-stream reassembly state owned by one read loop / configuration. */
+/**
+ * Classify a connection error into a short, actionable hint shown with the
+ * error in the UI. Linux first-connect failures hide their fix in the README,
+ * so bring the next step to where the user actually looks. Matching the
+ * browser's own error text (which is locale-independent) rather than a custom
+ * code keeps this in one place; the detailed steps live in <LinuxAccess />.
+ */
+export type ErrorGuidance = "access-denied" | "claim-interface" | "webusb" | null
+
+export function guideForError(message: string): ErrorGuidance {
+  if (/access denied/i.test(message)) return "access-denied"
+  if (/unable to claim interface|interface is claimed|interface.*busy/i.test(message)) return "claim-interface"
+  if (/webusb is unavailable/i.test(message)) return "webusb"
+  return null
+}
+
+/** Short inline hint; the caller can expand into full, copyable steps. */
+export const ERROR_HINT: Record<Exclude<ErrorGuidance, null>, string> = {
+  "access-denied": "Linux needs a uaccess udev rule for this adapter. See the steps below.",
+  "claim-interface": "The kernel gs_usb driver may hold this interface — try sudo rmmod gs_usb. See the steps below.",
+  webusb: "WebUSB needs a Chromium-based browser (Chrome, Edge) over https or localhost.",
+}
+
+/** IN-stream reassembly state owned by one read pipeline / configuration. */
 interface ReadSession {
   hwTs: boolean
-  /** trailing bytes of an incomplete frame, prepended to the next read */
-  carry: Uint8Array
+  /** Reassembles frames split across transfers; one instance per session. */
+  framer: FrameReassembler
 }
 
 /** A pre-anchor chunk tagged with the framing it was received under. */
@@ -94,7 +112,7 @@ interface PendingChunk {
 /** One handed-off frame waiting for its echo. */
 interface TxRegistration {
   /** loss-timeout handle */
-  timer: number
+  timer: ReturnType<typeof setTimeout>
   /** burst that sent it, so a late echo is attributed to its own burst */
   burst: BurstState | null
 }
@@ -134,14 +152,6 @@ export interface BtConst {
   dbtConst: Uint32Array | null
 }
 
-export interface BitTiming {
-  propSeg: number
-  phaseSeg1: number
-  phaseSeg2: number
-  sjw: number
-  brp: number
-}
-
 export interface OpenOptions {
   /** CAN channel index on a multi-channel adapter (0-based) */
   channel?: number
@@ -165,21 +175,11 @@ export interface OpenOptions {
   onStarted?: (anchor: { timestampUs?: number; wallTime: number }) => void
 }
 
-export interface GsFrameEvent {
-  /** 0 for single-channel adapters */
-  channel: number
-  /** raw can_id incl. EFF/RTR/ERR flags */
-  canId: number
-  /** DLC code (0-15), not the byte length */
-  dlc: number
-  flags: number
-  /** payload bytes, already clipped to the DLC length */
-  data: Uint8Array
-  /** device timestamp in µs when HW_TIMESTAMP was negotiated */
-  timestampUs?: number
-  /** echo_id: UINT32_MAX for RX, a host cookie for TX confirmations */
-  echoId: number
-}
+/**
+ * A decoded bulk frame. Identical to the framing layer's `WireFrame`: the
+ * driver adds nothing to it, so the two names describe one shape.
+ */
+export type GsFrameEvent = WireFrame
 
 export type FrameListener = (frame: GsFrameEvent) => void
 /** undefined means the previous USB read error has cleared. */
@@ -233,6 +233,10 @@ export class GsUsbDevice {
   private errorListeners = new Set<DeviceErrorListener>()
   /** Dedupe repeated failures so the UI is not spammed every retry. */
   private lastReadError: string | undefined
+  /** Identifies the live read pipeline; see readLoop(). */
+  private readToken = 0
+  /** Backoff between read-pipeline restarts, doubled per consecutive failure. */
+  private readBackoffMs = 200
   private usbDevice: USBDevice
   private interfaceNumber: number
   private alternateSetting: number
@@ -266,9 +270,12 @@ export class GsUsbDevice {
   startWallTime: number | undefined
   /**
    * Reassembly state of the running session. A read loop captures its session
-   * and only ever parses with that snapshot. A transfer completing after a
-   * restart is discarded: it can carry pre-restart bytes, and an equal frame
-   * size does not prove which session produced them.
+   * and only ever parses with that snapshot. A dead pipeline's transfer
+   * completing after a restart is adopted once the new session is installed
+   * (see flushLate/adoptBytes) — dropping it would strand the new session's
+   * TX echoes. A completion resolving before that swap can carry pre-restart
+   * bytes, and an equal frame size does not prove which session produced
+   * them; the framer resynchronises on header invariants if it is wrong.
    */
   private session: ReadSession | null = null
   /**
@@ -355,6 +362,29 @@ export class GsUsbDevice {
     }
   }
 
+  /**
+   * The USB ids of the single granted adapter matching the filter, or null
+   * when zero or several match. After an open() failure the app holds no
+   * device instance to read ids from, but the picker grant survives it — this
+   * recovers the real ids so the Linux fix steps can fill in the udev rule
+   * even when the custom VID/PID fields are empty or name a different adapter.
+   */
+  static async grantedIdsIfUnambiguous(
+    custom?: { vendorId: number; productId: number },
+  ): Promise<{ vendorId: number; productId: number } | null> {
+    if (!this.isSupported()) return null
+    try {
+      const pairs = this.filterPairs(custom)
+      const matches = (await navigator.usb.getDevices()).filter((d) =>
+        pairs.some((p) => p.vendorId === d.vendorId && p.productId === d.productId),
+      )
+      if (matches.length !== 1) return null
+      return { vendorId: matches[0].vendorId, productId: matches[0].productId }
+    } catch {
+      return null
+    }
+  }
+
   private static async fromUsbDevice(usbDevice: USBDevice): Promise<GsUsbDevice> {
     await usbDevice.open()
     if (usbDevice.configuration === null) await usbDevice.selectConfiguration(1)
@@ -367,8 +397,10 @@ export class GsUsbDevice {
     )
     try {
       await dev.claimInterface()
-      // 0x0000beef: byte-order probe written by the Linux gs_usb driver.
-      await dev.controlOut(GS_USB_BREQ.HOST_FORMAT, 4, new Uint8Array([0xef, 0xbe, 0x00, 0x00]))
+      // 0x0000beef: byte-order probe written by the Linux gs_usb driver. wValue
+      // is 1 there too (the original USB2CAN firmware reads it), so match it
+      // rather than relying on the request being ignored.
+      await dev.controlOut(GS_USB_BREQ.HOST_FORMAT, 4, new Uint8Array([0xef, 0xbe, 0x00, 0x00]), 1)
       const cfg = await dev.controlIn(GS_USB_BREQ.DEVICE_CONFIG, 12)
       dev.icount = cfg.getUint8(3)
       dev.swVersion = cfg.getUint32(4, true)
@@ -417,6 +449,7 @@ export class GsUsbDevice {
 
   async disconnect(): Promise<void> {
     this.generation++ // invalidate any in-flight read loop even if it is parked in transferIn
+    this.readToken++
     this.stopping = true
     this.preAnchor = null
     try {
@@ -428,6 +461,7 @@ export class GsUsbDevice {
       this.modeFlags = 0
       this.clearTxAcks()
       this.listeners.clear()
+      this.errorListeners.clear()
       await this.usbDevice.close().catch(() => {})
     }
   }
@@ -515,7 +549,33 @@ export class GsUsbDevice {
     // during setup, after which this start would allocate a newer generation
     // and resurrect a start that had already been superseded.
     const gen = ++this.generation
+    this.readToken++
     this.activeChannel = ch
+    try {
+      return await this.beginChannel(opts, ch, gen)
+    } catch (e) {
+      // The generation bump above already invalidated a running channel's
+      // read loop. If the setup then fails — an unreachable bitrate, a
+      // refused MODE START — leaving `running` true would show a capturing
+      // UI that accepts sends but can never receive again. Fall back to a
+      // clean stopped state so settings can be fixed and Start retried.
+      if (gen === this.generation) {
+        this.running = false
+        this.modeFlags = 0
+        this.session = null
+        this.preAnchor = null
+        this.clearTxAcks()
+        // The adapter may still be streaming in its previous mode into a
+        // deaf host; a best-effort RESET stops it. A failure here changes
+        // nothing — the channel is reported stopped either way.
+        await this.controlOut(GS_USB_BREQ.MODE, 8, this.encodeMode(GS_CAN_MODE.RESET, 0), ch).catch(() => {})
+      }
+      throw e
+    }
+  }
+
+  /** The setup half of start(), running under the generation claimed there. */
+  private async beginChannel(opts: OpenOptions, ch: number, gen: number): Promise<boolean> {
     await this.controlOut(
       GS_USB_BREQ.SET_BITTIMING,
       20,
@@ -563,7 +623,7 @@ export class GsUsbDevice {
     this.clockOffsetUs = undefined
     this.session = {
       hwTs: hwTimestamp,
-      carry: new Uint8Array(0),
+      framer: new FrameReassembler(hwTimestamp),
     }
     this.startTimestampUs = undefined
     const wallTime = Date.now()
@@ -595,6 +655,7 @@ export class GsUsbDevice {
   /** Returns true only when this call was the operation that stopped the channel. */
   async stop(): Promise<boolean> {
     const gen = ++this.generation
+    this.readToken++
     this.stopping = true
     this.preAnchor = null
     try {
@@ -663,7 +724,7 @@ export class GsUsbDevice {
     // arrive while transferOut is still resolving, and the registration carries
     // the burst so a late echo still lands in the accounting of its own send.
     this.txInFlight.set(echoId, {
-      timer: window.setTimeout(() => this.resolveEcho(echoId, "lost"), ECHO_TIMEOUT_MS),
+      timer: setTimeout(() => this.resolveEcho(echoId, "lost"), ECHO_TIMEOUT_MS),
       burst,
     })
     try {
@@ -724,7 +785,7 @@ export class GsUsbDevice {
     if (this.txInFlight.size === 0 || signal?.aborted) return Promise.resolve()
     return new Promise<void>((resolve) => {
       const finish = () => {
-        window.clearTimeout(timer)
+        clearTimeout(timer)
         this.drainListeners.delete(check)
         signal?.removeEventListener("abort", finish)
         resolve()
@@ -732,7 +793,7 @@ export class GsUsbDevice {
       const check = () => {
         if (this.txInFlight.size === 0) finish()
       }
-      const timer = window.setTimeout(finish, timeoutMs)
+      const timer = setTimeout(finish, timeoutMs)
       signal?.addEventListener("abort", finish, { once: true })
       this.drainListeners.add(check)
     })
@@ -760,7 +821,7 @@ export class GsUsbDevice {
   private resolveEcho(echoId: number, outcome: "confirmed" | "failed" | "lost"): void {
     const reg = this.txInFlight.get(echoId)
     if (reg === undefined) return // stale or foreign echo
-    window.clearTimeout(reg.timer)
+    clearTimeout(reg.timer)
     this.txInFlight.delete(echoId)
     // Suspend *before* waking anyone: a parked sender that resumes must see the
     // blocked TX path, not the slot this registration just vacated.
@@ -777,7 +838,7 @@ export class GsUsbDevice {
   private forgetEcho(echoId: number): void {
     const reg = this.txInFlight.get(echoId)
     if (reg === undefined) return
-    window.clearTimeout(reg.timer)
+    clearTimeout(reg.timer)
     this.txInFlight.delete(echoId)
     this.releaseTxWaiters()
   }
@@ -789,7 +850,7 @@ export class GsUsbDevice {
    * transmission — after it the in-flight window is trustworthy again.
    */
   private clearTxAcks(): void {
-    for (const reg of this.txInFlight.values()) window.clearTimeout(reg.timer)
+    for (const reg of this.txInFlight.values()) clearTimeout(reg.timer)
     this.txInFlight.clear()
     this.currentBurst = null
     this.txSuspended = false
@@ -845,42 +906,236 @@ export class GsUsbDevice {
     }
   }
 
+  /**
+   * Keep `RX_PIPELINE_DEPTH` bulk IN transfers outstanding for the life of one
+   * session, re-sequenced in submission order.
+   *
+   * The kernel driver does the same with 30 URBs. A single chained read is
+   * enough to keep the endpoint busy *while JavaScript is idle*, but any
+   * main-thread stall — a GC pause, a 5,000-row re-render, a background tab —
+   * then leaves the adapter's FIFO undrained until we come back, and the device
+   * can only tell us it overflowed, never how many frames it dropped.
+   *
+   * Each pump submits one transfer, parks until its bytes have been parsed in
+   * submission order, then submits the next. That bounds memory at
+   * `RX_PIPELINE_DEPTH` transfers and keeps ordering — a byte stream parsed
+   * out of order is a desynchronised byte stream.
+   */
   private async readLoop(gen: number): Promise<void> {
     if (gen !== this.generation) return
     const session = this.session
     if (!session) return
+    const device = this.usbDevice
+    const endpoint = this.endpointIn.endpointNumber
     // Leave room for a complete IN frame and round up to a USB packet boundary.
     const mps = this.endpointIn.packetSize || 64
-    const readSize = Math.ceil(GS_HOST_FRAME_FD_TS_SIZE / mps) * mps
-    let backoffMs = 200
-    while (!this.stopping && this.running && gen === this.generation) {
-      try {
-        const result = await this.usbDevice.transferIn(this.endpointIn.endpointNumber, readSize)
-        // stop()/start() may have superseded this loop while it was parked in
-        // transferIn. That completion can carry pre-restart bytes:
-        // replaying them would duplicate stale rows or append them to the new
-        // capture. Drop the transfer entirely; WebUSB cannot cancel it, and
-        // the device clears its IN FIFO at MODE START so the next read is
-        // aligned with the new session.
-        if (gen !== this.generation || this.stopping) return
-        if (result.status === "stall") {
-          await this.usbDevice.clearHalt("in", this.endpointIn.endpointNumber)
+    const readSize = Math.ceil(maxFrameSize(session.hwTs) / mps) * mps
+    // Identifies this pipeline. A read failure restarts the loop within the
+    // same generation, and WebUSB cannot cancel the transfers the dead loop
+    // still has outstanding — without this token their completions would
+    // park in an ordering queue that no longer drains. flushLate() hands
+    // them to the stream owner instead: same bytes, same submission order.
+    const token = ++this.readToken
+
+    /**
+     * Parse order follows the submission sequence, not a slot rotation: the
+     * host fills outstanding IN requests in submission order, so seq order is
+     * stream order. A rotation keyed on the submitting pump would desync on
+     * any completion that consumes no stream bytes — a zero-length packet, a
+     * stall, a refused status — because that pump resubmits outside the
+     * rotation and the drain then waits forever for a turn whose bytes went
+     * to a later transfer, silently freezing the capture on a quiet bus.
+     */
+    /** seq -> completed bytes waiting for their turn to be parsed */
+    const ready = new Map<number, Uint8Array>()
+    /** seqs that completed without stream bytes; their turn is skipped */
+    const empty = new Set<number>()
+    /** one release per parked seq, called once its bytes were consumed */
+    const parked = new Map<number, () => void>()
+    let nextSeq = 0
+    let nextToParse = 0
+    let error: unknown
+    /** Set by the first failing pump; later ones must not report or restart again. */
+    let failed = false
+
+    const alive = () => !this.stopping && this.running && gen === this.generation && token === this.readToken
+
+    const releaseAll = () => {
+      for (const release of parked.values()) release()
+      parked.clear()
+    }
+
+    /**
+     * Dispatch the chunks this pipeline completed but can no longer park —
+     * it is unwinding after a read failure, or was superseded by a restart.
+     * A recorded turn that consumed no stream bytes (a stall, a zero-length
+     * packet, the rejected transfer itself) passes immediately; the flush
+     * stops at the first turn not settled yet, so the bytes reach the stream
+     * owner in submission order — the one ordering rule the reassembler
+     * cannot do without. Parked pumps whose turn is consumed this way are
+     * released; they see the pipeline dead and exit instead of resubmitting.
+     */
+    const flushLate = () => {
+      for (;;) {
+        if (empty.delete(nextToParse)) {
+          nextToParse++
           continue
         }
-        if (result.status !== "ok" || !result.data || result.data.byteLength === 0) continue
-        this.reportReadError(undefined)
-        backoffMs = 200
-        this.dispatchBytes(this.copyData(result.data), session)
-      } catch (e) {
-        if (this.stopping || gen !== this.generation) return
-        const reason = e instanceof Error ? e.message : String(e)
-        // Surface the failure instead of letting the capture silently stall.
-        // Deduped: one banner update per distinct error, then recovery clears it.
-        this.reportReadError(`USB read failed: ${reason} · retrying`)
-        await new Promise((r) => setTimeout(r, backoffMs))
-        backoffMs = Math.min(backoffMs * 2, 2000)
+        const bytes = ready.get(nextToParse)
+        if (bytes === undefined) return
+        const seq = nextToParse
+        ready.delete(seq)
+        parked.get(seq)?.()
+        parked.delete(seq)
+        nextToParse++
+        this.adoptBytes(bytes, session, gen)
       }
     }
+
+    const drain = () => {
+      for (;;) {
+        if (!alive() || error !== undefined) {
+          // Superseded mid-drain, or unwinding after a read failure: unpark
+          // every pump so they unwind instead of waiting for a parse turn
+          // that will never come, then hand the chunks that already
+          // completed — in submission order — to whoever owns the stream
+          // now. Dropping them would lose frames and can leave the
+          // reassembler mid-frame.
+          releaseAll()
+          flushLate()
+          return
+        }
+        if (empty.delete(nextToParse)) {
+          nextToParse++
+          continue
+        }
+        const bytes = ready.get(nextToParse)
+        if (bytes === undefined) return
+        ready.delete(nextToParse)
+        parked.get(nextToParse)?.()
+        parked.delete(nextToParse)
+        nextToParse++
+        this.dispatchBytes(bytes, session)
+      }
+    }
+
+    /**
+     * One slot's read failed. Report and restart without waiting for the
+     * other slots' outstanding transfers: WebUSB cannot cancel them, and on
+     * a quiet bus waiting for their completions could stall the capture
+     * indefinitely with no error shown. Restarting early loses nothing —
+     * this pipeline's completions — the ones still outstanding and the ones
+     * already parked in the ordering queue — are flushed into the restarted
+     * stream (flushLate), in submission order, ahead of the new pipeline's
+     * own transfers.
+     */
+    const fail = async (e: unknown) => {
+      if (failed) {
+        // A later failing slot: the first one owns reporting and restart.
+        // Its recorded hole may have released this queue's backlog.
+        drain()
+        return
+      }
+      failed = true
+      error = e
+      // Unpark every slot, and flush the chunks that completed out of turn
+      // into the stream that continues after the restart.
+      drain()
+      if (!alive()) return
+      const reason = e instanceof Error ? e.message : String(e)
+      // Surface the failure instead of letting the capture silently stall.
+      // Deduped: one banner update per distinct error, then recovery clears it.
+      this.reportReadError(`USB read failed: ${reason} · retrying`)
+      this.readBackoffMs = Math.min(this.readBackoffMs * 2, 2000)
+      await new Promise((r) => setTimeout(r, this.readBackoffMs))
+      if (alive()) void this.readLoop(gen)
+    }
+
+    const pump = async (): Promise<void> => {
+      while (alive() && error === undefined) {
+        // Assigned and submitted atomically (no await in between), so seq
+        // order is exactly the order the host queued the IN requests.
+        const seq = nextSeq++
+        let chunk: Uint8Array
+        try {
+          const result = await device.transferIn(endpoint, readSize)
+          if (!alive() || error !== undefined) {
+            // Superseded by a restart, or unwinding after a read error.
+            // Parking here would hang, and dispatching on the spot would
+            // reorder this chunk against its siblings — two dead-pipeline
+            // transfers can still complete out of order. Record the turn
+            // (bytes, or the fact that none were consumed) and flush
+            // whatever is now contiguous: they are still the device's next
+            // stream bytes, owed to whoever owns the stream now.
+            if (result.status === "ok" && result.data && result.data.byteLength > 0) {
+              ready.set(seq, this.copyData(result.data))
+            } else {
+              empty.add(seq)
+            }
+            flushLate()
+            return
+          }
+          if (result.status === "stall") {
+            // No stream bytes: let the turn advance, then retry the slot.
+            empty.add(seq)
+            drain()
+            await device.clearHalt("in", endpoint)
+            continue
+          }
+          if (result.status !== "ok" || !result.data || result.data.byteLength === 0) {
+            // A zero-length completion consumes no stream bytes; skipping
+            // its turn keeps parse order aligned with stream order.
+            empty.add(seq)
+            drain()
+            continue
+          }
+          this.reportReadError(undefined)
+          this.readBackoffMs = 200
+          // One copy per transfer: the view is only guaranteed valid while the
+          // promise settles, and out-of-order completions are held across turns.
+          chunk = this.copyData(result.data)
+        } catch (e) {
+          // A rejected transfer consumed its submission turn without
+          // delivering adoptable bytes. Record the hole so completions
+          // after it are not stranded behind a turn that never arrives.
+          empty.add(seq)
+          void fail(e)
+          return
+        }
+        ready.set(seq, chunk)
+        await new Promise<void>((resolve) => {
+          parked.set(seq, resolve)
+          drain()
+        })
+      }
+    }
+
+    await Promise.all(Array.from({ length: RX_PIPELINE_DEPTH }, () => pump()))
+  }
+
+  /**
+   * One chunk a dead pipeline delivered once its ordering queue flushed
+   * (flushLate). WebUSB cannot cancel outstanding transfers, and the host
+   * serves requests on an endpoint in submission order — so reads queued
+   * before a restart are the ones that receive the new session's first
+   * bytes, including its TX echoes. Dropping them would strand those echoes
+   * and block the send path after every stop/start, so they are forwarded to
+   * the live session.
+   *
+   * The wire has no session tag, so ownership cannot be proven: if these
+   * bytes turn out to be a stale tail, the receiving framer resynchronises
+   * on frame-header invariants (see FrameReassembler.plausibleHeader) rather
+   * than desynchronising for the rest of the capture. Same-generation
+   * read-error restarts keep the session and are always adopted; a plain
+   * stop() (not running) drops everything.
+   */
+  private adoptBytes(bytes: Uint8Array, session: ReadSession, gen: number): void {
+    if (this.stopping || !this.running || !this.session) return
+    // Same session under a newer generation: start() bumped the generation
+    // but has not installed the new session yet, so these bytes can still be
+    // the previous capture's tail — drop them.
+    if (this.session === session && gen !== this.generation) return
+    this.dispatchBytes(bytes, this.session)
   }
 
   /** Copy a USB transfer result out of its (possibly shared) buffer. */
@@ -898,57 +1153,25 @@ export class GsUsbDevice {
       this.preAnchor.push({ bytes, session })
       return
     }
-    let b = bytes
-    if (session.carry.length) {
-      b = new Uint8Array(session.carry.length + bytes.length)
-      b.set(session.carry, 0)
-      b.set(bytes, session.carry.length)
-    }
-    session.carry = this.dispatchFrames(b, session.hwTs)
+    session.framer.push(bytes, (frame) => this.emit(frame))
   }
 
-  /**
-   * Parse as many complete IN frames as are present in `bytes` and
-   * return the trailing bytes of an incomplete frame for the next transfer.
-   * Like Linux gs_usb, choose the timestamp offset from each frame's FD flag,
-   * regardless of the channel mode. DLC only selects the meaningful payload.
-   */
-  private dispatchFrames(bytes: Uint8Array, hwTs: boolean): Uint8Array {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    let off = 0
-    while (bytes.length - off >= GS_HOST_FRAME_HEADER_SIZE) {
-      const flags = view.getUint8(off + 10)
-      const fd = (flags & GS_CAN_FLAG_FD) !== 0
-      const tsOffset = fd ? GS_HOST_FRAME_FD_SIZE : GS_HOST_FRAME_CLASSIC_SIZE
-      const frameSize = tsOffset + (hwTs ? 4 : 0)
-      if (bytes.length - off < frameSize) break
-
-      const echoId = view.getUint32(off, true)
-      const canId = view.getUint32(off + 4, true)
-      const dlc = view.getUint8(off + 8)
-      const channel = view.getUint8(off + 9)
-      let timestampUs: number | undefined
-      if (hwTs) timestampUs = this.extendTimestamp(view.getUint32(off + tsOffset, true))
-      const len = fd ? CAN_DLC_TO_LEN[Math.min(dlc, 15)] : Math.min(dlc, 8)
-      const data = bytes.slice(off + GS_HOST_FRAME_HEADER_SIZE, off + GS_HOST_FRAME_HEADER_SIZE + len)
-      // Settle the echo flow-control window before listeners run, so a send
-      // loop woken by this frame sees the updated in-flight count.
-      if (echoId !== ECHO_ID_RX) {
-        this.resolveEcho(echoId, (flags & GS_CAN_FLAG_TX_FAILED) !== 0 ? "failed" : "confirmed")
-      }
-      const event: GsFrameEvent = { channel, canId, dlc, flags, data, timestampUs, echoId }
-      for (const fn of this.listeners) {
-        try {
-          fn(event)
-        } catch {
-          /* a listener error must not kill the read loop */
-        }
-      }
-      off += frameSize
+  /** Extend the raw timestamp, settle the echo window, then hand one frame to every listener. */
+  private emit(frame: WireFrame): void {
+    // The framer decodes the device's raw 32-bit µs counter; extend it here
+    // so frames and the session anchor (alignClock extends the same way)
+    // share one monotonic epoch across the ~71.6-minute counter wrap.
+    if (frame.timestampUs !== undefined) frame.timestampUs = this.extendTimestamp(frame.timestampUs)
+    if (frame.echoId !== ECHO_ID_RX) {
+      this.resolveEcho(frame.echoId, (frame.flags & GS_CAN_FLAG_TX_FAILED) !== 0 ? "failed" : "confirmed")
     }
-    // Copy into a fresh buffer so the carry-over is a plain ArrayBuffer-backed
-    // Uint8Array (the USB view may be backed by a SharedArrayBuffer-like type).
-    return new Uint8Array(bytes.subarray(off))
+    for (const fn of this.listeners) {
+      try {
+        fn(frame)
+      } catch {
+        /* a listener error must not kill the read pipeline */
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -982,7 +1205,7 @@ export class GsUsbDevice {
     }
   }
 
-  private encodeTiming(t: BitTiming): Uint8Array {
+  private encodeTiming(t: Bittiming): Uint8Array {
     const buf = new Uint8Array(20)
     const view = new DataView(buf.buffer)
     view.setUint32(0, t.propSeg, true)
@@ -1001,48 +1224,15 @@ export class GsUsbDevice {
     return buf
   }
 
-  /** Derive gs_usb bit-timing quanta the same way the Linux driver does. */
-  private computeTiming(bt: BtConst, bitrate: number, dataPhase: boolean): BitTiming {
-    const c = dataPhase && bt.dbtConst ? bt.dbtConst : bt.btConst
-    const [tseg1Min, tseg1Max, tseg2Min, tseg2Max, sjwMax, brpMin, brpMax, brpInc] = Array.from(c)
-    const fclk = bt.fclkCan
-
-    const candidates: Array<{
-      brp: number; tseg1: number; tseg2: number; bitrateError: number; samplePoint: number; sampleError: number
-    }> = []
-    for (let brp = brpMin; brp <= brpMax; brp += Math.max(brpInc, 1)) {
-      const tqTotal = Math.round(fclk / (brp * bitrate))
-      if (tqTotal < 4) continue
-      // tqTotal quantises the clock, so it fixes the actual bus speed.
-      const bitrateError = Math.abs(fclk / (brp * tqTotal) - bitrate) / bitrate
-      if (bitrateError > MAX_BITRATE_ERROR) continue
-      for (let tseg2 = Math.min(tseg2Max, 8); tseg2 >= tseg2Min; tseg2--) {
-        const tseg1 = tqTotal - tseg2 - 1
-        if (tseg1 < tseg1Min || tseg1 > tseg1Max) continue
-        const samplePoint = ((tqTotal - tseg2) / tqTotal) * 100
-        candidates.push({ brp, tseg1, tseg2, bitrateError, samplePoint, sampleError: Math.abs(samplePoint - 87.5) })
-      }
-    }
-    // Prefer a conventional sample point over a marginal one at the same
-    // bitrate. Fall back to all candidates if the clock cannot provide one,
-    // so an unusual bitrate still works instead of refusing to start.
-    const conventional = candidates.filter((c) => c.samplePoint >= SAMPLE_POINT_MIN && c.samplePoint <= SAMPLE_POINT_MAX)
-    const pool = conventional.length ? conventional : candidates
-    let best: (typeof pool)[number] | undefined
-    for (const c of pool) {
-      if (!best ||
-          c.bitrateError < best.bitrateError - 1e-9 ||
-          (Math.abs(c.bitrateError - best.bitrateError) <= 1e-9 && c.sampleError < best.sampleError)) {
-        best = c
-      }
-    }
-    if (!best) throw new Error(`Cannot compute bit timing within ${MAX_BITRATE_ERROR * 100}% of ${bitrate} bit/s (clock ${fclk} Hz)`)
-    return {
-      propSeg: 0,
-      phaseSeg1: best.tseg1,
-      phaseSeg2: best.tseg2,
-      sjw: Math.min(sjwMax, best.tseg2, 4),
-      brp: best.brp,
-    }
+  /**
+   * Bit timing for a requested bitrate. `calcBittiming` is a port of the
+   * kernel's can_calc_bittiming(), so the quanta sent to the adapter are the
+   * same ones `ip link set can0 bitrate …` would have produced — including the
+   * per-band sample point (87.5 / 80 / 75 %), which a fixed "closest to 87.5"
+   * search gets wrong above 500 kbit/s.
+   */
+  private computeTiming(bt: BtConst, bitrate: number, dataPhase: boolean): Bittiming {
+    const words = dataPhase && bt.dbtConst ? bt.dbtConst : bt.btConst
+    return calcBittiming(bt.fclkCan, bitrate, bittimingConstFrom(words))
   }
 }

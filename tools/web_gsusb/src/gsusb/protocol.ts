@@ -9,7 +9,7 @@
 // ---------------------------------------------------------------------------
 // Control request values (bRequest)
 // ---------------------------------------------------------------------------
-export const enum GS_USB_BREQ {
+export enum GS_USB_BREQ {
   HOST_FORMAT = 0,
   SET_BITTIMING,
   MODE,
