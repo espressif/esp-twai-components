@@ -28,7 +28,7 @@ export interface SendProgress {
   sent: number
   confirmed: number
   failed: number
-  /** echoes declared lost (timed out) so far; in-flight frames are not counted */
+  /** handed off but not echoed yet (in flight or timed out) — same measure as SendResult */
   unconfirmed: number
   /** planned frames of the whole burst */
   total: number

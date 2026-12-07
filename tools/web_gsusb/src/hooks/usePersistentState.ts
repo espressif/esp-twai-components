@@ -8,20 +8,19 @@ const SCHEMA_KEY = PREFIX + "schema"
 /**
  * Version-stamp the storage on first use and drop everything persisted under
  * an older schema: half-migrated shapes (a filter missing `dlcMin`, say)
- * would otherwise silently break their predicates.
+ * would otherwise silently break their predicates. The very first run has no
+ * schema key either, so it must be cleaned too — skipping that case would
+ * leave pre-versioning data in place on the upgrade this stamp was added for.
  */
 function migrateSchema(): void {
   try {
-    const stored = localStorage.getItem(SCHEMA_KEY)
-    if (stored === SCHEMA_VERSION) return
-    if (stored !== null) {
-      const stale: string[] = []
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i)
-        if (k && k.startsWith(PREFIX) && k !== SCHEMA_KEY) stale.push(k)
-      }
-      for (const k of stale) localStorage.removeItem(k)
+    if (localStorage.getItem(SCHEMA_KEY) === SCHEMA_VERSION) return
+    const stale: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(PREFIX) && k !== SCHEMA_KEY) stale.push(k)
     }
+    for (const k of stale) localStorage.removeItem(k)
     localStorage.setItem(SCHEMA_KEY, SCHEMA_VERSION)
   } catch {
     /* storage unavailable (private mode) */

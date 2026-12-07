@@ -1,0 +1,59 @@
+name: WebGS-USB
+
+on:
+  pull_request:
+    paths:
+      - 'tools/web_gsusb/**'
+      - '.github/workflows/web_gsusb.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/web_gsusb/**'
+      - '.github/workflows/web_gsusb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          # No lockfile is committed (see .gitignore), so there is no npm cache
+          # key to key on; the install resolves fresh versions, which is what
+          # the repo has chosen to do.
+
+      - name: Install
+        run: npm --prefix tools/web_gsusb install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm --prefix tools/web_gsusb run typecheck
+
+      - name: Test
+        run: npm --prefix tools/web_gsusb test
+
+      # Per-module coverage floors: the pure protocol modules are held to a
+      # high bar, device.ts to a lower one. A global number diluted by React
+      # components would hide exactly the regression that matters.
+      - name: Test with coverage
+        run: npm --prefix tools/web_gsusb run test:coverage

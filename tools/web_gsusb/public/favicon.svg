@@ -1,13 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#16161a"/>
-  <rect x="3.2" y="12.5" width="7.4" height="7" rx="1.6" fill="#f4f4f5"/>
-  <rect x="5" y="14.4" width="3.8" height="3.2" rx="0.6" fill="#16161a"/>
-  <path d="M11.2 16h1.4" stroke="#f4f4f5" stroke-width="2.2" stroke-linecap="round" fill="none"/>
-  <path d="M12.6 16c3 0 2.6 8.2 6 8.2s3-12.4 6.4-12.4h4.6" fill="none" stroke="#6aa2ff" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M12.6 16c3 0 2.6-8.2 6-8.2s3 12.4 6.4 12.4h4.6" fill="none" stroke="#3dbe86" stroke-width="2.2" stroke-linecap="round"/>
-   <!-- amber bits, centered clear of the wires: dominant "0" in the twist eye, recessive "1" in the open gate -->
-  <g stroke="#fbbf24" stroke-width="0.85" fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <ellipse cx="18.1" cy="16" rx="0.95" ry="1.75"/>
-    <path d="M26.2 14.3 27 13.65V18.05"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="WebGS-USB">
+  <title>WebGS-USB</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22335a"/>
+      <stop offset="1" stop-color="#0d1424"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+
+  <!-- USB-C plug on the left: the host side of the link. -->
+  <rect x="3" y="27" width="8" height="11" rx="2.6" fill="#cbd5e1"/>
+  <rect x="5" y="30" width="4" height="5" rx="1.1" fill="#0d1424"/>
+  <rect x="10" y="30.4" width="5" height="4.2" fill="#94a3b8"/>
+
+  <!-- CAN bus on the right: the differential pair, twisted. The twist is the one
+       shape that says "CAN" rather than "any serial cable", so it gets the most
+       room in the mark and the widest stroke. -->
+  <g fill="none" stroke-linecap="round" stroke-width="5">
+    <path d="M35 25.5c5.5 0 5.5 13 11 13s5.5-13 11-13" stroke="#6aa2ff"/>
+    <path d="M35 38.5c5.5 0 5.5-13 11-13s5.5 13 11 13" stroke="#3dbe86"/>
   </g>
+
+  <!-- The adapter itself, as a character. A light body on the dark badge is the
+       highest contrast in the mark, so the silhouette survives at 16 px. -->
+  <rect x="13.5" y="16.5" width="23.5" height="30" rx="8" fill="#f4f4f5"/>
+  <!-- status LED: the "live capture" cue -->
+  <circle cx="32.2" cy="22" r="2" fill="#ef4444"/>
+  <circle cx="29.6" cy="30.2" r="2.8" fill="#0d1424"/>
+  <circle cx="20.8" cy="30.2" r="2.8" fill="#0d1424"/>
+  <circle cx="30.6" cy="29.2" r="0.95" fill="#f4f4f5"/>
+  <circle cx="21.8" cy="29.2" r="0.95" fill="#f4f4f5"/>
+  <path d="M21.6 37.6c2.2 2.3 6 2.3 8.2 0" fill="none" stroke="#0d1424"
+        stroke-width="2.3" stroke-linecap="round"/>
+  <!-- little feet, so it reads as a device sitting on a bench -->
+  <rect x="17" y="45.5" width="4.6" height="3.2" rx="1.5" fill="#cbd5e1"/>
+  <rect x="28.8" y="45.5" width="4.6" height="3.2" rx="1.5" fill="#cbd5e1"/>
 </svg>

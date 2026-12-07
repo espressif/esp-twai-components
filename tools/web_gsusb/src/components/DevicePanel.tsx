@@ -104,8 +104,11 @@ export function DevicePanel({ info, running, busStatus, stats, className = "hidd
           <StatCard icon={<TriangleAlert className="size-3.5" />} label="Error rate" value={`${stats.errorRate.toFixed(1)}%`} highlight={stats.errorRate > 0} />
           <StatCard label="Total" value={stats.total.toLocaleString()} />
           <StatCard icon={<TriangleAlert className="size-3.5" />} label="TX failures" value={stats.txFailed.toLocaleString()}
-            highlight={stats.txFailed > 0} className="col-span-2"
+            highlight={stats.txFailed > 0}
             title="Host frames the adapter could not put on the bus (shown as TX✗ in the trace)" />
+          <StatCard icon={<TriangleAlert className="size-3.5" />} label="RX overflows" value={stats.overflows.toLocaleString()}
+            highlight={stats.overflows > 0}
+            title="Times the adapter's receive buffer filled before this page could drain it. Frames were lost on the device and cannot be recovered." />
         </div>
         {stats.byId.length > 0 && (
           <div>

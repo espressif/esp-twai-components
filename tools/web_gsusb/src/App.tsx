@@ -14,6 +14,7 @@ import { FilterBar } from "@/components/FilterBar"
 import { SendBar, type SendResult, type SendProgress, type SendHistoryEntry } from "@/components/SendBar"
 import { DevicePanel, type DeviceInfo } from "@/components/DevicePanel"
 import { DbcManager } from "@/components/DbcManager"
+import { ErrorBanner } from "@/components/ErrorBanner"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
 import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
@@ -70,6 +71,8 @@ export default function App() {
   const [running, setRunning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Real ids of the adapter a connection error came from, when recoverable. */
+  const [failedIds, setFailedIds] = useState<{ vendorId: number; productId: number } | null>(null)
   const [notice, setNotice] = useState<{ msg: string; icon: "usb" | "dbc" } | null>(null)
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null)
   const [paused, setPaused] = useState(false)
@@ -198,6 +201,7 @@ export default function App() {
   const handleConnect = useCallback(async (forcePicker = false) => {
     setBusy(true)
     setError(null)
+    setFailedIds(null)
     setNotice(null)
     const vendorId = parseUsbId(customUsbId.vid)
     const productId = parseUsbId(customUsbId.pid)
@@ -233,26 +237,26 @@ export default function App() {
         fdCapable: opened.fdCapable,
         fclkCan: opened.btConst.fclkCan,
       })
+      // Connecting does not start the channel: the capture begins only when
+      // the user presses Start, so bus parameters can be set (or fixed)
+      // before anything goes on the wire. A start that fails is reported by
+      // handleStart without ejecting the device back to the picker.
       setConnected(true)
-      try {
-        await startChannel(opened)
-      } catch (e) {
-        // Keep the connection: an unreachable bitrate or a refused MODE START
-        // is something the user fixes in place and retries with Start — not
-        // something that should eject the device back to the picker.
-        setError(e instanceof Error ? e.message : String(e))
-      }
     } catch (e) {
       if (dev) await dev.disconnect().catch(() => {})
       // Dismissing the browser picker is a user choice, not a failure.
       if (!(e instanceof Error && e.name === "NotFoundError")) {
         setError(e instanceof Error ? e.message : String(e))
+        // The picker grant survives a failed open(): recover the adapter's
+        // real ids so the fix steps can fill in the udev rule even when the
+        // custom fields are empty or describe a different adapter.
+        setFailedIds(await GsUsbDevice.grantedIdsIfUnambiguous(custom))
       }
       resetConnectionState()
     } finally {
       setBusy(false)
     }
-  }, [customUsbId.vid, customUsbId.pid, push, startChannel, resetConnectionState, showNotice])
+  }, [customUsbId.vid, customUsbId.pid, push, resetConnectionState, showNotice])
 
   const handleDisconnect = useCallback(async () => {
     setBusy(true)
@@ -357,7 +361,16 @@ export default function App() {
       const burst = dev.beginTxBurst()
       const report = () => {
         const s = burst.stats
-        onProgress({ sent: s.sent, confirmed: s.confirmed, failed: s.failed, unconfirmed: s.lost, total })
+        // Same measure as the final result: everything handed off that has
+        // not resolved either way yet (in flight or timed out). Using only
+        // `s.lost` here made the live number jump when the burst ended.
+        onProgress({
+          sent: s.sent,
+          confirmed: s.confirmed,
+          failed: s.failed,
+          unconfirmed: Math.max(0, s.sent - s.confirmed - s.failed),
+          total,
+        })
       }
       const offBurst = burst.subscribe(report)
       try {
@@ -579,11 +592,7 @@ export default function App() {
         </header>
 
         {error && (
-          <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
-            <TriangleAlert className="size-3.5 shrink-0" />
-            <span className="flex-1">{error}</span>
-            <Button variant="ghost" size="icon-sm" className="size-6" onClick={() => setError(null)} aria-label="Dismiss error"><X className="size-3" /></Button>
-          </div>
+          <ErrorBanner error={error} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={() => setError(null)} />
         )}
         {notice && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300">

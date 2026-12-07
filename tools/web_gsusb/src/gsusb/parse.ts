@@ -144,10 +144,19 @@ export function parseCanutils(input: string): SendRequest {
   if (prefix && prefix[1].includes("#")) s = prefix[1]
   s = s.replace(/\s+/g, "")
 
-  const fd = s.match(/^([0-9A-Fa-f]{1,8})##([0-9A-Fa-f]?)(.*)$/)
+  // cansend always writes one flags hex digit after `##`. An odd number of
+  // digits after it is ambiguous — is the leading nibble the flags or the first
+  // payload byte? — so refuse instead of silently sending a frame the user did
+  // not write.
+  const fdTail = s.match(/^[0-9A-Fa-f]{1,8}##([0-9A-Fa-f]*)$/)
+  if (fdTail && (fdTail[1].length === 0 || fdTail[1].length % 2 === 0)) {
+    throw new Error("CAN FD needs one flags digit after ##: 1 = BRS, 2 = ESI (e.g. 123##1DEADBEEF)")
+  }
+
+  const fd = s.match(/^([0-9A-Fa-f]{1,8})##([0-9A-Fa-f])(.*)$/)
   if (fd) {
     const idText = fd[1]
-    const flags = fd[2] === "" ? 0 : parseInt(fd[2], 16)
+    const flags = parseInt(fd[2], 16)
     const id = parseInt(idText, 16)
     if (Number.isNaN(id) || id > 0x1fffffff) throw new Error(`Invalid CAN ID: ${idText}`)
     const data = parseHexData(fd[3], true)
@@ -164,7 +173,18 @@ export function parseCanutils(input: string): SendRequest {
     }
   }
 
-  const classic = s.match(/^([0-9A-Fa-f]{1,8})#(.*)$/)
+  // `123##R8` is the classic remote form typed with the FD separator — the
+  // real problem is the remote frame, not a missing flags digit, so keep the
+  // explanation the classic `#R` path would have given.
+  if (/^[0-9A-Fa-f]{1,8}##[Rr]/.test(s)) {
+    throw new Error("CAN FD does not support remote frames")
+  }
+
+  if (/^[0-9A-Fa-f]{1,8}##/.test(s)) {
+    throw new Error("CAN FD needs one flags digit after ##: 1 = BRS, 2 = ESI (e.g. 123##1DEADBEEF)")
+  }
+
+  const classic = s.match(/^([0-9A-Fa-f]{1,8})#(?!#)(.*)$/)
   if (!classic) throw new Error("Expected ID#DATA, ID##FLAGS+DATA, or ID#R[n]")
   const idText = classic[1]
   const rest = classic[2]

@@ -1,14 +1,16 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Copy, Check, Send } from "lucide-react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Send, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
-import { parseUsbId } from "@/gsusb/device"
+import { GsUsbDevice } from "@/gsusb/device"
+import { LinuxAccess } from "@/components/LinuxAccess"
 import { frameToCanutils, type FrameKind, type ParsedFrame } from "@/gsusb/parse"
 import { CAN_DLC_TO_LEN } from "@/gsusb/protocol"
 import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
 import { MAX_ROWS, type FrameRow, type Stats, type TriggerState } from "@/hooks/useFrameStore"
+import { ROW_HEIGHT, useVirtualRows } from "@/hooks/useVirtualRows"
 
 const KIND_STYLE: Record<FrameKind, string> = {
   STD: "bg-muted text-muted-foreground",
@@ -46,58 +48,6 @@ function byteLen(p: ParsedFrame): number {
 export type ColumnWidths = Record<string, number>
 
 export const DEFAULT_WIDTHS: ColumnWidths = Object.fromEntries(COLUMNS.map((c) => [c.key, c.default]))
-
-function usbHex(id: number): string {
-  return id.toString(16).padStart(4, "0")
-}
-
-const UDEV_RELOAD = "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb"
-
-function udevRule(vendorId: number, productId: number): string {
-  return `SUBSYSTEM=="usb", ATTR{idVendor}=="${usbHex(vendorId)}", ATTR{idProduct}=="${usbHex(productId)}", MODE="0660", TAG+="uaccess"`
-}
-
-function LinuxAccess({ customVid, customPid }: { customVid: string; customPid: string }) {
-  const vendorId = parseUsbId(customVid)
-  const productId = parseUsbId(customPid)
-  const pair = vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined
-  return (
-    <>
-      <p>On Linux, <code className="font-mono">open()</code> fails with <span className="text-foreground">Access denied</span> until the logged-in user can read and write the USB device node. Type the menuconfig VID and PID next to Connect. The udev rule uses those values. Save it, reload udev, and replug:</p>
-      {pair ? <CopyLine text={udevRule(pair.vendorId, pair.productId)} /> : <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">Enter a VID and PID to fill the udev rule.</p>}
-      <CopyLine text={UDEV_RELOAD} />
-      <p className="mt-2">candleLight IDs <code className="font-mono">1d50:606f</code> and <code className="font-mono">1209:2323</code> are claimed by the kernel <code className="font-mono">gs_usb</code> driver, so <code className="font-mono">claimInterface()</code> fails with <span className="text-foreground">Unable to claim interface</span> until you run <code className="font-mono">sudo rmmod gs_usb</code>. A custom pair is left free unless it is one of those two.</p>
-    </>
-  )
-}
-
-function CopyLine({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      return
-    }
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
-  }
-  return (
-    <div className="mt-1.5 flex items-stretch gap-1 rounded bg-muted pr-1">
-      <pre className="min-w-0 flex-1 overflow-x-auto px-2 py-1.5 font-mono text-[11px] leading-5 text-foreground">{text}</pre>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="my-0.5 shrink-0"
-        onClick={() => void copy()}
-        aria-label={copied ? "Copied" : "Copy"}
-      >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      </Button>
-    </div>
-  )
-}
 
 function timeText(row: FrameRow, timeMode: TimeMode, anchorWall?: number, anchorHw?: number): string {
   if (timeMode === "relative") {
@@ -150,28 +100,60 @@ interface FrameRowViewProps {
   onToggle: (seq: number) => void
   /** put this row's cansend text back into the composer */
   onResend: (text: string) => void
+  /** report this row's measured height when it is expanded, so the windowed
+   *  list can keep its scroll height exact */
+  onMeasure: (seq: number, extra: number) => void
 }
 
 /**
  * One capture row. Memoised so a flush of new frames re-renders only the rows
- * actually appended (plus the one whose Δt neighbour changed) instead of the
- * whole 5,000-row list; `content-visibility` keeps off-screen rows out of
- * layout and paint entirely.
+ * actually appended (plus the one whose Δt neighbour changed) instead of every
+ * row in the window.
  */
 const FrameRowView = memo(function FrameRowView({
-  row, prev, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend,
+  row, prev, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend, onMeasure,
 }: FrameRowViewProps) {
   const p = row.parsed
   const w = (key: string) => widths[key] ?? 100
   const time = timeText(row, timeMode, anchorWall, anchorHw)
   const dt = deltaText(deltaMs(row, prev))
+  const rowRef = useRef<HTMLDivElement>(null)
+  /** Read by the cleanup below, which must tell a collapse — the row stays
+   *  in the list, its measured extra must go — from an unmount of a row that
+   *  is still expanded and merely scrolled out of the virtual window. */
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+
+  // An expanded detail panel is the only thing that breaks the fixed row
+  // height, so it is measured and reported upward. Collapsing reports 0;
+  // being virtualized away must not — the row is still expanded, and
+  // forgetting its height shrinks the scroll range under the scrollbar only
+  // to grow it back, a visible jump, when the row re-enters the window. A
+  // ResizeObserver also catches what the deps cannot: the detail panel
+  // rewrapping when the viewport crosses a layout breakpoint or resizes.
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    if (!el || !selected) return
+    const report = () => {
+      const extra = el.offsetHeight - ROW_HEIGHT
+      if (extra > 0) onMeasure(row.seq, extra)
+    }
+    report()
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      if (!selectedRef.current) onMeasure(row.seq, 0)
+    }
+  }, [selected, row.seq, row.parsed, onMeasure])
+
   return (
-    <div className="[content-visibility:auto] [contain-intrinsic-size:auto_28px]">
+    <div ref={rowRef}>
       <button
         type="button"
         onClick={() => onToggle(row.seq)}
         className={cn(
-          "flex w-full items-center gap-3 border-b border-border/40 px-4 py-1 text-left transition-colors hover:bg-accent/60",
+          "flex h-7 w-full items-center gap-3 border-b border-border/40 px-4 text-left transition-colors hover:bg-accent/60",
           selected && "bg-accent",
           p.isError && "bg-destructive/5",
           row.txFailed && "bg-destructive/5",
@@ -259,19 +241,64 @@ export function FrameTable({
   const [timeMode, setTimeMode] = useState<TimeMode>("relative")
   const [exportOpen, setExportOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
+  /** seq -> measured height an expanded detail panel adds at that row. */
+  const [extraHeights, setExtraHeights] = useState<ReadonlyMap<number, number>>(() => new Map())
 
   const anchorWall = stats.anchorWallTime
   const anchorHw = stats.anchorHwTimestampUs
   const showName = dbcLoaded
 
+  const reportMeasure = useCallback((seq: number, extra: number) => {
+    setExtraHeights((prev) => {
+      if ((prev.get(seq) ?? 0) === extra) return prev
+      const next = new Map(prev)
+      if (extra > 0) next.set(seq, extra)
+      else next.delete(seq)
+      return next
+    })
+  }, [])
+
+  // Row indices, not sequence numbers: the window arithmetic is positional.
+  // Measurements count only while their row is still expanded — that is what
+  // lets an off-window row keep its measurement across unmounts (above)
+  // without stale heights surviving a collapse, a clear, or a trimmed row.
+  const extraByIndex = useMemo(() => {
+    if (extraHeights.size === 0) return extraHeights
+    const byIndex = new Map<number, number>()
+    rows.forEach((r, i) => {
+      if (!expanded.has(r.seq)) return
+      const h = extraHeights.get(r.seq)
+      if (h !== undefined) byIndex.set(i, h)
+    })
+    return byIndex
+  }, [rows, extraHeights, expanded])
+
+  // The column header is sticky inside the scroll container, so it covers the
+  // top of the viewport. The window has to be computed against the area below
+  // it, otherwise the first visible row is rendered one header-height too low.
+  const [headerHeight, setHeaderHeight] = useState(0)
+  useLayoutEffect(() => {
+    const el = headerRef.current
+    if (!el) return
+    const report = () => setHeaderHeight(el.offsetHeight)
+    report()
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const { range, onScroll: onVirtualScroll } = useVirtualRows(scrollRef, rows.length, extraByIndex, headerHeight)
+
   useEffect(() => {
     if (autoScroll && !paused && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [rows, autoScroll, paused])
+  }, [rows, autoScroll, paused, range.totalHeight])
 
   const onScroll = () => {
+    onVirtualScroll()
     const el = scrollRef.current
     if (!el) return
     setAutoScroll(el.scrollHeight - el.scrollTop - el.clientHeight < 40)
@@ -335,9 +362,22 @@ export function FrameTable({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* An adapter FIFO overflow is the only proof that the capture is missing
+          frames the device actually received. Everything else in this page can
+          be reconstructed; this cannot, so it gets a banner rather than a
+          number buried in the status bar. */}
+      {stats.overflows > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
+          <TriangleAlert className="size-3.5 shrink-0" />
+          <span className="flex-1">
+            The adapter reported <b>{stats.overflows.toLocaleString()}</b> receive overflow{stats.overflows === 1 ? "" : "s"} — its buffer filled before this page
+            could drain it, so frames were lost on the device. The capture is incomplete and no export can recover them.
+          </span>
+        </div>
+      )}
       <div ref={scrollRef} onScroll={onScroll} className="capture-surface min-h-0 flex-1 overflow-auto font-mono text-xs">
         <div className="min-h-full" style={{ minWidth }}>
-          <div className="sticky top-0 z-10 flex items-center gap-3 border-b bg-card px-4 py-2 text-[11px] tracking-wide text-muted-foreground">
+          <div ref={headerRef} className="sticky top-0 z-10 flex items-center gap-3 border-b bg-card px-4 py-2 text-[11px] tracking-wide text-muted-foreground">
             {fixedCols.map((c) => (
               <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
                 {c.label && (
@@ -371,37 +411,64 @@ export function FrameTable({
                   : "No frames match the filter"}
               </p>
               {allRows.length === 0 && !running && !connected && (
-                <div className="mt-2 w-full max-w-xl rounded-md border bg-card/60 px-4 py-3 font-sans text-xs leading-relaxed">
-                  <div className="mb-3 rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-foreground">
-                    <p className="font-semibold">Chrome or Edge only</p>
-                    <p className="mt-0.5 text-muted-foreground">This page needs WebUSB. Firefox, Safari, and other browsers cannot open the adapter. Use Chrome or Edge on <code className="font-mono">https</code> or <code className="font-mono">localhost</code>.</p>
-                  </div>
-                  <p className="mb-2 font-medium text-foreground">Before you connect</p>
-                  <LinuxAccess customVid={customVid} customPid={customPid} />
+                <div className="mt-2 w-full max-w-xl font-sans text-xs leading-relaxed">
+                  {!GsUsbDevice.isSupported() ? (
+                    <div className="rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-foreground">
+                      <p className="font-semibold">This browser cannot open the adapter</p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        The page needs WebUSB, which only Chromium-based browsers provide. Open it in Chrome or Edge, over{" "}
+                        <code className="font-mono">https</code> or <code className="font-mono">localhost</code>.
+                      </p>
+                    </div>
+                  ) : (
+                    // The Linux permission steps only matter on Linux, and only
+                    // the first time. Keeping them collapsed means the common
+                    // case — a browser that just works — sees an empty capture
+                    // area instead of a wall of udev rules.
+                    <details className="group rounded-md border bg-card/60 px-4 py-3">
+                      <summary className="cursor-pointer select-none font-medium text-foreground marker:content-none">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
+                          Adapter not showing up? Linux permissions and driver notes
+                        </span>
+                      </summary>
+                      <div className="mt-3">
+                        <LinuxAccess customVid={customVid} customPid={customPid} />
+                      </div>
+                    </details>
+                  )}
                 </div>
               )}
-              {allRows.length === 0 && !running && <p className="font-mono text-[11px] opacity-70">candump · one frame per line</p>}
             </div>
           ) : (
             <div>
-              {rows.map((row, idx) => (
-                <FrameRowView
-                  key={row.seq}
-                  row={row}
-                  prev={idx > 0 ? rows[idx - 1] : undefined}
-                  selected={expanded.has(row.seq)}
-                  timeMode={timeMode}
-                  anchorWall={anchorWall}
-                  anchorHw={anchorHw}
-                  showName={showName}
-                  showChannel={showChannel}
-                  filterActive={filterActive}
-                  widths={widths}
-                  clockOffsetUs={clockOffsetUs}
-                  onToggle={toggleExpanded}
-                  onResend={onResend}
-                />
-              ))}
+              {/* The rows outside the window are replaced by two spacers, so the
+                  scroll height stays exact while the DOM holds only what is
+                  near the viewport. */}
+              {range.padTop > 0 && <div style={{ height: range.padTop }} aria-hidden />}
+              {rows.slice(range.start, range.end).map((row, i) => {
+                const idx = range.start + i
+                return (
+                  <FrameRowView
+                    key={row.seq}
+                    row={row}
+                    prev={idx > 0 ? rows[idx - 1] : undefined}
+                    selected={expanded.has(row.seq)}
+                    timeMode={timeMode}
+                    anchorWall={anchorWall}
+                    anchorHw={anchorHw}
+                    showName={showName}
+                    showChannel={showChannel}
+                    filterActive={filterActive}
+                    widths={widths}
+                    clockOffsetUs={clockOffsetUs}
+                    onToggle={toggleExpanded}
+                    onResend={onResend}
+                    onMeasure={reportMeasure}
+                  />
+                )
+              })}
+              {range.padBottom > 0 && <div style={{ height: range.padBottom }} aria-hidden />}
             </div>
           )}
         </div>
@@ -462,12 +529,17 @@ export function FrameTable({
           <span>RX <b className="text-rx">{stats.rx.toLocaleString()}</b></span>
           <span>TX <b className="text-tx">{stats.tx.toLocaleString()}</b></span>
           <span>ERR <b className={cn(stats.errors > 0 && "text-destructive")}>{stats.errors.toLocaleString()}</b></span>
+          {stats.overflows > 0 && (
+            <span className="text-destructive" title="Receive overflows reported by the adapter: frames it received but could not hand over">
+              OVF <b>{stats.overflows.toLocaleString()}</b>
+            </span>
+          )}
           {stats.dropped > 0 && (
             <span
               className="cursor-help"
               title={`The list keeps the most recent ${MAX_ROWS.toLocaleString()} frames — ${stats.dropped.toLocaleString()} older ones were dropped from it. RX/TX/ERR counters still include every frame.`}
             >
-              list −<b>{stats.dropped.toLocaleString()}</b>
+              trimmed <b>{stats.dropped.toLocaleString()}</b>
             </span>
           )}
           {paused && (
