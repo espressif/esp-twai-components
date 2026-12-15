@@ -190,11 +190,16 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
   return (
     <div className="shrink-0 border-t bg-card px-3 py-3 sm:px-4">
       <div className="flex flex-wrap items-end gap-2">
+        {/* The history toggle overlays the composer's top-right corner as before.
+            It is inset from the right edge by the scrollbar's width (right-6 in
+            sequence mode, where the textarea scrolls) and the field reserves
+            matching right padding, so the icon never touches the scrollbar and
+            no frame text runs under it. */}
         <Label className="relative min-w-48 flex-1 gap-1 text-[11px] text-muted-foreground">
           CAN frame · cansend syntax {sequenceMode && <span className="text-primary">· one frame per line · Ctrl+Enter sends · # lines ignored</span>}
           {sequenceMode ? (
             <textarea
-              className="h-16 w-full resize-y rounded-md border border-input bg-transparent px-3 py-1.5 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]"
+              className={cn("h-16 w-full resize-y rounded-md border border-input bg-transparent py-1.5 pl-3 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]", history.length > 0 ? "pr-14" : "pr-3")}
               placeholder={"123#DEADBEEF\n456#0011\n1F334455#AA"}
               value={text}
               disabled={disabled}
@@ -204,7 +209,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
             />
           ) : (
             <Input
-              className="h-9 font-mono text-sm"
+              className={cn("h-9 font-mono text-sm", history.length > 0 && "pr-9")}
               placeholder="123#DEADBEEF"
               value={text}
               disabled={disabled}
@@ -214,7 +219,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
             />
           )}
           {history.length > 0 && (
-            <div className="absolute right-1 top-0 z-20">
+            <div className={cn("absolute top-0 z-20", sequenceMode ? "right-6" : "right-1")}>
               <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setHistoryOpen((v) => !v)} aria-label="Recent frames">
                 <Clock3 className="size-3.5" />
               </Button>
