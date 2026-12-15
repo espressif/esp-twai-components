@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { GsFrameEvent } from "@/gsusb/device"
 import { describeFrame, isEcho, type ParsedFrame } from "@/gsusb/parse"

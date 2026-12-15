@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useState, type ReactNode } from "react"
 import { Usb, Play, Square, Settings2, ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"

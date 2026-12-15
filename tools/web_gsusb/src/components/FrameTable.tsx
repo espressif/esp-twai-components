@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Send, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -5,7 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
 import { GsUsbDevice } from "@/gsusb/device"
-import { LinuxAccess } from "@/components/LinuxAccess"
+import { FirstConnectNotes } from "@/components/PlatformSetup"
+import type { OperatingSystem } from "@/lib/platform"
 import { frameToCanutils, type FrameKind, type ParsedFrame } from "@/gsusb/parse"
 import { CAN_DLC_TO_LEN } from "@/gsusb/protocol"
 import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
@@ -22,6 +28,13 @@ const KIND_STYLE: Record<FrameKind, string> = {
 }
 
 export type TimeMode = "relative" | "wall" | "device"
+
+/** Human labels for the time column mode — never the raw value as display text. */
+const TIME_MODE_LABEL: Record<TimeMode, string> = {
+  relative: "Relative",
+  wall: "Wall clock",
+  device: "Device µs",
+}
 
 /** Columns whose widths can be resized and persisted. */
 export const COLUMNS = [
@@ -227,14 +240,16 @@ interface FrameTableProps {
   /** a display filter is active: Δt means "previous visible row" */
   filterActive: boolean
   widths: ColumnWidths
-  onWidthsChange: (w: ColumnWidths) => void
+  onWidthsChange: (update: (prev: ColumnWidths) => ColumnWidths) => void
   clockOffsetUs?: number
   /** put a captured frame back into the composer */
   onResend: (text: string) => void
+  /** detected platform, so the setup notes match the machine */
+  os: OperatingSystem
 }
 
 export function FrameTable({
-  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend,
+  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend, os,
 }: FrameTableProps) {
   const [autoScroll, setAutoScroll] = useState(true)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
@@ -338,21 +353,37 @@ export function FrameTable({
     setExportOpen(false)
   }
 
-  // Resizable column headers: drag the right edge.
-  const startResize = (key: string, e: React.PointerEvent) => {
+  // Resizable column headers: drag the right edge. Pointer capture keeps the
+  // move/up events coming to the handle even when the cursor leaves it, and
+  // gives one place to clean up — window listeners left behind by an unmount
+  // mid-drag would otherwise keep firing against a gone component.
+  const dragCleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => dragCleanup.current?.(), [])
+
+  const startResize = (key: string, e: React.PointerEvent<HTMLSpanElement>) => {
     e.preventDefault()
+    const handle = e.currentTarget
     const startX = e.clientX
     const startW = widths[key] ?? 100
+    handle.setPointerCapture(e.pointerId)
     const onMove = (ev: PointerEvent) => {
-      const w = Math.max(40, startW + ev.clientX - startX)
-      onWidthsChange({ ...widths, [key]: w })
+      const next = Math.max(40, startW + ev.clientX - startX)
+      // Read the latest widths through the updater, not the closure: another
+      // column may have been resized while this drag was in flight.
+      onWidthsChange((prev) => ({ ...prev, [key]: next }))
     }
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove)
-      window.removeEventListener("pointerup", onUp)
+    const end = () => {
+      handle.removeEventListener("pointermove", onMove)
+      handle.removeEventListener("pointerup", end)
+      handle.removeEventListener("pointercancel", end)
+      handle.removeEventListener("lostpointercapture", end)
+      dragCleanup.current = null
     }
-    window.addEventListener("pointermove", onMove)
-    window.addEventListener("pointerup", onUp)
+    handle.addEventListener("pointermove", onMove)
+    handle.addEventListener("pointerup", end)
+    handle.addEventListener("pointercancel", end)
+    handle.addEventListener("lostpointercapture", end)
+    dragCleanup.current = end
   }
 
   const w = (key: string) => widths[key] ?? 100
@@ -421,21 +452,9 @@ export function FrameTable({
                       </p>
                     </div>
                   ) : (
-                    // The Linux permission steps only matter on Linux, and only
-                    // the first time. Keeping them collapsed means the common
-                    // case — a browser that just works — sees an empty capture
-                    // area instead of a wall of udev rules.
-                    <details className="group rounded-md border bg-card/60 px-4 py-3">
-                      <summary className="cursor-pointer select-none font-medium text-foreground marker:content-none">
-                        <span className="inline-flex items-center gap-1.5">
-                          <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
-                          Adapter not showing up? Linux permissions and driver notes
-                        </span>
-                      </summary>
-                      <div className="mt-3">
-                        <LinuxAccess customVid={customVid} customPid={customPid} />
-                      </div>
-                    </details>
+                    // First-connect setup, collapsed on the platforms that need
+                    // it, and a one-line all-clear on the ones that do not.
+                    <FirstConnectNotes os={os} customVid={customVid} customPid={customPid} />
                   )}
                 </div>
               )}
@@ -479,11 +498,11 @@ export function FrameTable({
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground">Time</span>
           <Select value={timeMode} onValueChange={(v) => setTimeMode(v as TimeMode)}>
-            <SelectTrigger className="h-7 w-28 font-mono text-[11px]" size="sm"><span className="truncate">{timeMode}</span></SelectTrigger>
+            <SelectTrigger className="h-7 w-28 text-[11px]" size="sm"><span className="truncate">{TIME_MODE_LABEL[timeMode]}</span></SelectTrigger>
             <SelectContent>
-              <SelectItem value="relative">Relative</SelectItem>
-              <SelectItem value="wall">Wall clock</SelectItem>
-              <SelectItem value="device">Device µs</SelectItem>
+              {(Object.keys(TIME_MODE_LABEL) as TimeMode[]).map((m) => (
+                <SelectItem key={m} value={m} className={m === "wall" ? "font-mono" : undefined}>{TIME_MODE_LABEL[m]}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

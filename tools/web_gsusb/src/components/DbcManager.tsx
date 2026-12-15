@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useRef } from "react"
 import { FileCode2, Upload, X } from "lucide-react"
 import { Button } from "@/components/ui/button"

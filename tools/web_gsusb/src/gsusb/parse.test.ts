@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { describe, expect, it } from "vitest"
 import { describeFrame, frameToCanutils, isEcho, lenToDlc, parseCanutils, requestToIdAndData } from "./parse"
 import {

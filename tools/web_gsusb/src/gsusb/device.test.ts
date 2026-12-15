@@ -1,5 +1,10 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ERROR_HINT, GsUsbDevice, guideForError, parseUsbId } from "./device"
+import { GsUsbDevice, guideForError, parseUsbId } from "./device"
 import {
   ECHO_ID_RX,
   GS_CAN_FEATURE_FD,
@@ -205,16 +210,17 @@ describe("error guidance", () => {
     expect(guideForError("WebUSB is unavailable. Use Chrome or Edge over HTTPS/localhost.")).toBe("webusb")
   })
 
+  it("also classifies the failed open a missing WinUSB driver reports", () => {
+    // Chrome says "Failed to open the USB device" on Windows when the device is
+    // not bound to WinUSB — same fix as a Linux permission failure.
+    expect(guideForError("Failed to open the USB device.")).toBe("access-denied")
+    expect(guideForError("NetworkError: device unavailable")).toBe("access-denied")
+  })
+
   it("is case-insensitive and leaves unrelated errors alone", () => {
     expect(guideForError("ACCESS DENIED")).toBe("access-denied")
     expect(guideForError("bitrate the clock cannot produce")).toBeNull()
     expect(guideForError("Send aborted")).toBeNull()
-  })
-
-  it("offers a short hint with a next step for every classified error", () => {
-    for (const kind of ["access-denied", "claim-interface", "webusb"] as const) {
-      expect(ERROR_HINT[kind].length).toBeGreaterThan(0)
-    }
   })
 
   it("names control requests in errors straight from the enum", async () => {

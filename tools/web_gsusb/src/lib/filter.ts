@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /**
  * Capture filtering and triggering — pure logic, no React/DOM.
  * `FrameRow` is imported as a type only, so this module stays framework-free.

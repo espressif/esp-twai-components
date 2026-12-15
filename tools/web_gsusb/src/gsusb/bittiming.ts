@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /**
  * CAN bit-timing calculation — a direct port of the Linux kernel's
  * `can_calc_bittiming()` (drivers/net/can/dev/calc_bittiming.c).

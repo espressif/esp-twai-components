@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import type { ReactNode } from "react"
 import { Activity, X, Gauge, Radio, TriangleAlert } from "lucide-react"
 import type { BusStatus } from "@/gsusb/busState"

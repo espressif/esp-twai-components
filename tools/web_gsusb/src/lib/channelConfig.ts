@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import {
   GS_CAN_FEATURE_HW_TIMESTAMP,
   GS_CAN_FEATURE_LISTEN_ONLY,

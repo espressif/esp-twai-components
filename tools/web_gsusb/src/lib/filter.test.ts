@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { describe, expect, it } from "vitest"
 import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, matchesTrigger, parseId, type CaptureFilter } from "./filter"
 import { describeFrame } from "@/gsusb/parse"

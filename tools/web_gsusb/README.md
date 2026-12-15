@@ -4,9 +4,11 @@
 
 # WebGS-USB
 
-**A CAN bus workbench that runs entirely in your browser.**
+**A CAN bus workbench that runs entirely in your browser — no application or backend install required.**
 
-Plug in a compatible USB-CAN adapter, pick it from the page, and start watching your CAN network — no driver, no install, no account.
+Plug in a compatible USB-CAN adapter, pick it from the page, and start watching your CAN network — no application or backend install, no account.
+
+Windows may require a one-time USB driver setup for the adapter.
 
 </div>
 
@@ -37,7 +39,11 @@ You need:
 - **A CAN bus to connect to**, with correct wiring and termination.
 
 > [!NOTE]
-> **On Linux**, two one-time setup steps are usually needed before the browser can use the adapter: grant your user access to the USB device (a `uaccess` udev rule), and unload the kernel `gs_usb` driver if it claims the interface (`sudo rmmod gs_usb`). If you hit `Access denied` or `Unable to claim interface`, the page shows a **Fix steps** button right next to the error with the exact, copyable commands.
+> **The page detects your operating system** and shows only that platform's first-connect steps, both in the empty capture area and behind a **Fix steps** button next to a connection error.
+>
+> - **Windows** — one-time driver binding: install the **WinUSB** driver with [Zadig](https://zadig.akeo.ie/) for the adapter's VID/PID, then replug.
+> - **Linux** — grant your user access to the USB device (a `uaccess` udev rule), and unload the kernel `gs_usb` driver if it claims the interface (`sudo rmmod gs_usb`).
+> - **macOS** — nothing to install; the adapter is claimed by the browser directly.
 
 ## Getting started
 

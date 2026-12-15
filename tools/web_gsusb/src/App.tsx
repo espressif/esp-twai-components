@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Usb, TriangleAlert, X, CircleHelp, Sun, Moon, CirclePause, CirclePlay, Activity, FileCode2 } from "lucide-react"
 import { GsUsbDevice, parseUsbId } from "@/gsusb/device"
@@ -19,6 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
 import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
 import { effectiveConfig } from "@/lib/channelConfig"
+import { detectOs } from "@/lib/platform"
 
 /** How long a channel may stay silent before the missing-ACK hint fires. */
 const NO_ACK_HINT_MS = 5000
@@ -93,6 +99,8 @@ export default function App() {
   /** Sending is refused by the driver after a lost echo; needs a restart. */
   const [txStalled, setTxStalled] = useState(false)
   const wide = useMediaQuery("(min-width: 1024px)")
+  // The platform never changes while the page is open, so it is read once.
+  const os = useMemo(() => detectOs(), [])
 
   const dbc = useMemo<DbcDatabase | null>(() => {
     if (!dbcText) return null
@@ -121,11 +129,11 @@ export default function App() {
 
   // The first version stored an empty pair while the boxes only showed placeholders.
   // An empty pair is left out of the chooser, which Chrome reports as no compatible device.
+  // Only a saved blank pair is repaired; later edits, including clearing one
+  // field, stay as typed. A functional update keeps this free of stale state.
   useEffect(() => {
-    if (!customUsbId.vid.trim() && !customUsbId.pid.trim()) setCustomUsbId(DEFAULT_USB_ID)
-    // Only repair a saved blank pair. Later edits, including clearing one field, stay as typed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    setCustomUsbId((prev) => (!prev.vid.trim() && !prev.pid.trim() ? DEFAULT_USB_ID : prev))
+  }, [setCustomUsbId])
 
   const endSession = useCallback(() => {
     sessionRef.current?.close()
@@ -592,7 +600,7 @@ export default function App() {
         </header>
 
         {error && (
-          <ErrorBanner error={error} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={() => setError(null)} />
+          <ErrorBanner error={error} os={os} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={() => setError(null)} />
         )}
         {notice && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300">
@@ -680,6 +688,7 @@ export default function App() {
               onWidthsChange={setWidths}
               clockOffsetUs={clockOffsetUs}
               onResend={resendFrame}
+              os={os}
             />
             <SendBar
               fdEnabled={fdActive}
