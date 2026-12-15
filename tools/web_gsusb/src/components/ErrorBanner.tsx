@@ -1,11 +1,19 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useState } from "react"
 import { ChevronDown, ChevronRight, TriangleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { ERROR_HINT, guideForError } from "@/gsusb/device"
-import { LinuxAccess } from "@/components/LinuxAccess"
+import { guideForError } from "@/gsusb/device"
+import { errorHint, type OperatingSystem } from "@/lib/platform"
+import { PlatformSetup } from "@/components/PlatformSetup"
 
 interface ErrorBannerProps {
   error: string
+  /** Detected platform, so the hint names the right fix. */
+  os: OperatingSystem
   customVid: string
   customPid: string
   /** Real ids of the adapter that failed to connect, when known. */
@@ -14,14 +22,15 @@ interface ErrorBannerProps {
 }
 
 /**
- * A connection error with its next step attached. Linux permission failures
- * hide their fix in the README, so the banner carries a short hint and an
- * expandable, copyable version of the exact steps where the user is looking.
+ * A connection error with its next step attached. Permission and driver
+ * failures hide their fix in the README, so the banner carries a short hint
+ * and an expandable, copyable version of the exact steps where the user is
+ * looking — for the platform the page detected.
  */
-export function ErrorBanner({ error, customVid, customPid, deviceIds, onDismiss }: ErrorBannerProps) {
+export function ErrorBanner({ error, os, customVid, customPid, deviceIds, onDismiss }: ErrorBannerProps) {
   const [open, setOpen] = useState(false)
   const guidance = guideForError(error)
-  const hint = guidance ? ERROR_HINT[guidance] : null
+  const hint = guidance ? errorHint(guidance, os) : null
   const hasSteps = guidance === "access-denied" || guidance === "claim-interface"
   return (
     <div className="flex shrink-0 flex-col border-b bg-destructive/10 text-xs text-destructive">
@@ -49,7 +58,7 @@ export function ErrorBanner({ error, customVid, customPid, deviceIds, onDismiss 
         <div className="border-t border-destructive/20 px-4 py-3 font-sans leading-relaxed">
           <p className="font-medium">{hint}</p>
           <div className="mt-2 text-foreground">
-            <LinuxAccess customVid={customVid} customPid={customPid} deviceIds={deviceIds ?? undefined} />
+            <PlatformSetup os={os} customVid={customVid} customPid={customPid} deviceIds={deviceIds ?? undefined} />
           </div>
         </div>
       )}

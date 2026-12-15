@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
 
@@ -21,9 +26,16 @@ export function download(filename: string, content: BlobPart, mime = "text/plain
   const a = document.createElement("a")
   a.href = url
   a.download = filename
+  a.rel = "noopener"
+  // The anchor has to be in the document for the click to count as a user
+  // action in every browser (Firefox ignores a detached one), and the object
+  // URL must outlive the download start rather than be revoked on the very
+  // next tick — a large BLF export takes longer than that to be handed off.
+  a.style.display = "none"
+  document.body.append(a)
   a.click()
-  // Revoke on the next tick so the browser has time to start the download.
-  setTimeout(() => URL.revokeObjectURL(url), 0)
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 /** Relative time since the first frame, `s.ffffff` (6 fractional digits). */

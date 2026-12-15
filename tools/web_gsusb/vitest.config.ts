@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { fileURLToPath, URL } from "node:url"
 import { defineConfig } from "vitest/config"
 
@@ -30,6 +35,8 @@ export default defineConfig({
         "src/gsusb/export.ts": { statements: 95, branches: 80, functions: 100, lines: 100 },
         "src/gsusb/device.ts": { statements: 70, branches: 55, functions: 60, lines: 75 },
         "src/lib/filter.ts": { statements: 100, branches: 95, functions: 100, lines: 100 },
+        "src/lib/platform.ts": { statements: 85, branches: 85, functions: 75, lines: 85 },
+        "src/lib/sendHistory.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
         "src/lib/busLoad.ts": { statements: 100, branches: 100, functions: 100, lines: 100 },
       },
     },

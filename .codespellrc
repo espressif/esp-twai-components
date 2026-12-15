@@ -1,5 +1,5 @@
 [codespell]
-ignore-words-list = crate,ot,ser,fo
+ignore-words-list = crate,ot,ser,fo,cros
 skip = *.bin,*.elf,*.git,.git,*.png,*.jpg,*.svg,**/mermaid.min.js
 quiet-level = 3
 count =

@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /**
  * CAN frame <-> canutils (candump / cansend) text conversions.
  *   classic: 123#DEADBEEF   123#R   123#R8

@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useState } from "react"
 import { SlidersHorizontal, ChevronDown, Crosshair, RotateCcw, X, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -29,6 +34,17 @@ const DIR_OPTIONS: Array<{ value: Direction; label: string }> = [
   { value: "rx", label: "RX only" },
   { value: "tx", label: "TX only" },
 ]
+
+const MODE_OPTIONS: Array<{ value: TriggerConfig["mode"]; label: string }> = [
+  { value: "match", label: "On first hit" },
+  { value: "count", label: "After N hits" },
+]
+
+/** The trigger button shows the label of the current value, never the raw
+ *  internal token ("all", "match") the Select is keyed on. */
+function labelOf<T extends string>(options: ReadonlyArray<{ value: T; label: string }>, value: T): string {
+  return options.find((o) => o.value === value)?.label ?? value
+}
 
 export function FilterBar({
   filter, onFilterChange, trigger, onTriggerChange, triggerState, onArmTrigger, matched, total,
@@ -92,7 +108,7 @@ export function FilterBar({
             <div className="flex flex-col gap-1">
               <Label className="text-[11px] text-muted-foreground">Direction</Label>
               <Select value={filter.direction} onValueChange={(v) => patchFilter({ direction: v as Direction })}>
-                <SelectTrigger className="h-8 w-28 font-mono text-xs" size="sm"><span className="truncate">{filter.direction}</span></SelectTrigger>
+                <SelectTrigger className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, filter.direction)}</span></SelectTrigger>
                 <SelectContent>
                   {DIR_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
@@ -128,10 +144,9 @@ export function FilterBar({
             <div className="flex flex-col gap-1">
               <Label className="text-[11px] text-muted-foreground">Mode</Label>
               <Select value={trigger.mode} onValueChange={(v) => patchTrigger({ mode: v as TriggerConfig["mode"] })} disabled={!trigger.enabled}>
-                <SelectTrigger className="h-8 w-32 font-mono text-xs" size="sm"><span className="truncate">{trigger.mode}</span></SelectTrigger>
+                <SelectTrigger className="h-8 w-32 text-xs" size="sm"><span className="truncate">{labelOf(MODE_OPTIONS, trigger.mode)}</span></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="match">On first hit</SelectItem>
-                  <SelectItem value="count">After N hits</SelectItem>
+                  {MODE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -140,7 +155,7 @@ export function FilterBar({
             <div className="flex flex-col gap-1">
               <Label className="text-[11px] text-muted-foreground">Direction</Label>
               <Select value={trigger.direction} onValueChange={(v) => patchTrigger({ direction: v as Direction })} disabled={!trigger.enabled}>
-                <SelectTrigger className="h-8 w-28 font-mono text-xs" size="sm"><span className="truncate">{trigger.direction}</span></SelectTrigger>
+                <SelectTrigger className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, trigger.direction)}</span></SelectTrigger>
                 <SelectContent>{DIR_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
               </Select>
             </div>

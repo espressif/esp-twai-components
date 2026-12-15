@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /**
  * WebUSB driver for gs_usb (candleLight) compatible USB-CAN adapters.
  *
@@ -75,25 +80,21 @@ function breqName(breq: GS_USB_BREQ): string {
 
 /**
  * Classify a connection error into a short, actionable hint shown with the
- * error in the UI. Linux first-connect failures hide their fix in the README,
- * so bring the next step to where the user actually looks. Matching the
- * browser's own error text (which is locale-independent) rather than a custom
- * code keeps this in one place; the detailed steps live in <LinuxAccess />.
+ * error in the UI. First-connect failures hide their fix in the README, so
+ * bring the next step to where the user actually looks. Matching the browser's
+ * own error text (which is locale-independent) rather than a custom code keeps
+ * this in one place; the per-platform hints and steps live in lib/platform.ts
+ * and <PlatformSetup />.
  */
 export type ErrorGuidance = "access-denied" | "claim-interface" | "webusb" | null
 
 export function guideForError(message: string): ErrorGuidance {
-  if (/access denied/i.test(message)) return "access-denied"
+  // Windows reports a missing WinUSB binding as a failed open, not as an
+  // explicit permission error, so both belong to the same "grant access" step.
+  if (/access denied|failed to open|device unavailable|cannot open device/i.test(message)) return "access-denied"
   if (/unable to claim interface|interface is claimed|interface.*busy/i.test(message)) return "claim-interface"
   if (/webusb is unavailable/i.test(message)) return "webusb"
   return null
-}
-
-/** Short inline hint; the caller can expand into full, copyable steps. */
-export const ERROR_HINT: Record<Exclude<ErrorGuidance, null>, string> = {
-  "access-denied": "Linux needs a uaccess udev rule for this adapter. See the steps below.",
-  "claim-interface": "The kernel gs_usb driver may hold this interface — try sudo rmmod gs_usb. See the steps below.",
-  webusb: "WebUSB needs a Chromium-based browser (Chrome, Edge) over https or localhost.",
 }
 
 /** IN-stream reassembly state owned by one read pipeline / configuration. */

@@ -40,13 +40,12 @@ src/
 ├── hooks/          # frame buffer (rAF batching, stats, trigger), persisted state
 ├── components/     # Toolbar / FilterBar / FrameTable / SendBar / DevicePanel / DbcManager
 │   └── ui/         # shadcn/ui primitives (Radix + Tailwind)
-├── lib/            # filter.ts, busLoad.ts, channelConfig.ts, utils.ts
+├── lib/            # filter.ts, busLoad.ts, channelConfig.ts, platform.ts,
+│                   # sendHistory.ts, utils.ts
 └── App.tsx         # composition & connection state machine
 ```
 
 The protocol layer is intentionally framework-free. `device.ts` owns the USB device and emits decoded frame events; React only renders them. Incoming frames are buffered and flushed once per animation frame, with a 5,000-row rolling window, so a saturated bus does not stall the UI.
-
-Two pieces of the UI exist in one place on purpose: the Linux first-connect steps live in `components/LinuxAccess.tsx` and are shared by the empty-state disclosure and by the inline hint on connection errors, so the two cannot drift.
 
 ## Protocol handshake
 

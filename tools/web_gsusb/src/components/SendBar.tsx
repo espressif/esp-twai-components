@@ -1,3 +1,8 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Send, LoaderCircle, Square, Clock3, Star, ListPlus, X } from "lucide-react"
 import { parseCanutils, type SendRequest } from "@/gsusb/parse"
@@ -6,6 +11,14 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import {
+  recordHistory,
+  removeEntry,
+  toggleFavorite as toggleFavoriteEntry,
+  type SendHistoryEntry,
+} from "@/lib/sendHistory"
+
+export type { SendHistoryEntry }
 
 export interface SendResult {
   /** frames handed to the adapter */
@@ -32,11 +45,6 @@ export interface SendProgress {
   unconfirmed: number
   /** planned frames of the whole burst */
   total: number
-}
-
-export interface SendHistoryEntry {
-  text: string
-  favorite: boolean
 }
 
 interface SendBarProps {
@@ -67,8 +75,6 @@ const SYNTAX = [
   { token: "123##1DEADBEEF01020304", label: "BRS", fd: true },
   { token: "123#R8", label: "Remote" },
 ] as const
-
-const MAX_HISTORY = 30
 
 function clampInt(v: string, min: number, max: number): number {
   const n = parseInt(v, 10)
@@ -141,33 +147,17 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
 
   const stop = useCallback(() => abortRef.current?.abort(), [])
 
-  const remember = (entry: string) => {
-    const clean = entry.trim()
-    if (!clean) return
-    const existing = history.find((h) => h.text === clean)
-    const next = existing
-      ? history.map((h) => (h.text === clean ? { ...h } : h))
-      : [{ text: clean, favorite: false }, ...history]
-    // Move the used entry to the front (keeping favorite flag).
-    const item = next.find((h) => h.text === clean)!
-    const reordered = [item, ...next.filter((h) => h.text !== clean)]
-    // Trim to MAX_HISTORY, but only recent entries overflow — a favorite the
-    // user explicitly starred is never silently evicted.
-    const favorites = reordered.filter((h) => h.favorite)
-    const room = Math.max(0, MAX_HISTORY - favorites.length)
-    const kept = new Set<SendHistoryEntry>([
-      ...favorites,
-      ...reordered.filter((h) => !h.favorite).slice(0, room),
-    ])
-    onHistoryChange(reordered.filter((h) => kept.has(h)))
+  /** `entries` is the whole burst: a sequence records every line, not just the last. */
+  const remember = (entries: string[]) => {
+    onHistoryChange(recordHistory(history, entries))
   }
 
   const toggleFavorite = (target: string) => {
-    onHistoryChange(history.map((h) => (h.text === target ? { ...h, favorite: !h.favorite } : h)))
+    onHistoryChange(toggleFavoriteEntry(history, target))
   }
 
   const removeHistory = (target: string) => {
-    onHistoryChange(history.filter((h) => h.text !== target))
+    onHistoryChange(removeEntry(history, target))
   }
 
   const submit = async () => {
@@ -187,7 +177,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
       const result = await onSend(lines, count, gap, controller.signal, setProgress)
       setLastResult(result)
       if (result.error) setLastError(result.error)
-      if (result.sent > 0) lines.forEach(remember)
+      if (result.sent > 0) remember(lines)
     } finally {
       abortRef.current = null
       setSending(false)
