@@ -15,6 +15,9 @@ function usbHex(id: number): string {
 
 const UDEV_RELOAD = "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb"
 
+/** Unloading the in-tree driver frees the candleLight IDs for WebUSB. */
+const RMMOD_GS_USB = "sudo rmmod gs_usb"
+
 /** The Zadig release page — used for the WinUSB binding Windows needs. */
 const ZADIG_URL = "https://zadig.akeo.ie/"
 
@@ -89,9 +92,10 @@ function LinuxNotes({ vids }: { vids?: { vendorId: number; productId: number } }
       <p className="mt-2">
         candleLight IDs <code className="font-mono">1d50:606f</code> and <code className="font-mono">1209:2323</code> are claimed by the kernel{" "}
         <code className="font-mono">gs_usb</code> driver, so <code className="font-mono">claimInterface()</code> fails with{" "}
-        <span className="text-foreground">Unable to claim interface</span> until you run <code className="font-mono">sudo rmmod gs_usb</code>. A custom pair is
-        left free unless it is one of those two.
+        <span className="text-foreground">Unable to claim interface</span> until the driver is unloaded:
       </p>
+      <CopyLine text={RMMOD_GS_USB} label="unload gs_usb driver" />
+      <p className="mt-2">A custom pair is left free unless it is one of those two.</p>
     </>
   )
 }
