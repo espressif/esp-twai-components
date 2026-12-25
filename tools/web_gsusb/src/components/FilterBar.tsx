@@ -60,22 +60,36 @@ export function FilterBar({
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            className="h-8 w-64 pl-8 font-mono text-xs"
+            className={cn("h-8 w-72 pl-8 font-mono text-xs", filter.text && "border-foreground/40 pr-7")}
             placeholder="Filter ID / data / type / DBC name…"
             value={filter.text}
             onChange={(e) => patchFilter({ text: e.target.value })}
+            onKeyDown={(e) => {
+              // Esc is the standard way out of a search box, and the × is a
+              // small target. Only clears the text, not the advanced fields.
+              if (e.key === "Escape" && filter.text) {
+                e.preventDefault()
+                patchFilter({ text: "" })
+              }
+            }}
             aria-label="Quick filter"
           />
+          {filter.text && (
+            <button type="button" onClick={() => patchFilter({ text: "" })} aria-label="Clear quick filter"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+              <X className="size-3" />
+            </button>
+          )}
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={open ? "secondary" : active ? "outline" : "ghost"}
+              variant={open ? "secondary" : "outline"}
               size="sm"
               onClick={() => setOpen((v) => !v)}
               aria-label="Advanced filter & trigger"
               aria-expanded={open}
-              className={cn("gap-1 px-2", active && "border-primary/40 text-primary")}
+              className="h-8 gap-1.5 px-2.5 text-xs"
             >
               <SlidersHorizontal />
               <ChevronDown className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-180")} />
@@ -91,41 +105,41 @@ export function FilterBar({
         {trigger.enabled && (
           <TriggerBadge state={triggerState} onArm={onArmTrigger} />
         )}
-        <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+        <span className="ml-auto rounded-md bg-muted px-2 py-1 font-mono text-[11px] tabular-nums text-muted-foreground">
           {active ? `${matched.toLocaleString()} / ${total.toLocaleString()} frames` : `${total.toLocaleString()} frames`}
         </span>
       </div>
 
       {open && (
-        <div className="space-y-3 border-t bg-muted/30 px-4 py-3">
+        <div className="space-y-3 border-t bg-muted/50 px-4 py-3.5">
           {/* Display filter */}
           <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
             <span className="w-full text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Display filter</span>
-            <HexField label="ID min" value={filter.idMin} onChange={(v) => patchFilter({ idMin: v })} placeholder="000" />
-            <HexField label="ID max" value={filter.idMax} onChange={(v) => patchFilter({ idMax: v })} placeholder="7FF" />
-            <HexField label="ID mask" value={filter.idMask} onChange={(v) => patchFilter({ idMask: v })} placeholder="7F0" />
-            <HexField label="Mask value" value={filter.idValue} onChange={(v) => patchFilter({ idValue: v })} placeholder="120" />
+            <HexField id="filter-id-min" label="ID min" value={filter.idMin} onChange={(v) => patchFilter({ idMin: v })} placeholder="000" />
+            <HexField id="filter-id-max" label="ID max" value={filter.idMax} onChange={(v) => patchFilter({ idMax: v })} placeholder="7FF" />
+            <HexField id="filter-id-mask" label="ID mask" value={filter.idMask} onChange={(v) => patchFilter({ idMask: v })} placeholder="7F0" />
+            <HexField id="filter-id-value" label="Mask value" value={filter.idValue} onChange={(v) => patchFilter({ idValue: v })} placeholder="120" />
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px] text-muted-foreground">Direction</Label>
+              <Label htmlFor="filter-direction" className="text-[11px] font-medium text-muted-foreground">Direction</Label>
               <Select value={filter.direction} onValueChange={(v) => patchFilter({ direction: v as Direction })}>
-                <SelectTrigger className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, filter.direction)}</span></SelectTrigger>
+                <SelectTrigger id="filter-direction" className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, filter.direction)}</span></SelectTrigger>
                 <SelectContent>
                   {DIR_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px] text-muted-foreground">DLC</Label>
+              <Label className="text-[11px] font-medium text-muted-foreground">DLC</Label>
               <div className="flex items-center gap-1">
-                <Input type="number" min={0} max={15} className="h-8 w-14 font-mono text-xs" value={filter.dlcMin}
-                  onChange={(e) => patchFilter({ dlcMin: clampDlc(e.target.value) })} aria-label="DLC min" />
+                <Input type="number" min={0} max={15} aria-label="DLC min" className="h-8 w-14 font-mono text-xs" value={filter.dlcMin}
+                  onChange={(e) => patchFilter({ dlcMin: clampDlc(e.target.value) })} />
                 <span className="text-xs text-muted-foreground">–</span>
-                <Input type="number" min={0} max={15} className="h-8 w-14 font-mono text-xs" value={filter.dlcMax}
-                  onChange={(e) => patchFilter({ dlcMax: clampDlc(e.target.value) })} aria-label="DLC max" />
+                <Input type="number" min={0} max={15} aria-label="DLC max" className="h-8 w-14 font-mono text-xs" value={filter.dlcMax}
+                  onChange={(e) => patchFilter({ dlcMax: clampDlc(e.target.value) })} />
               </div>
             </div>
-            <Label className="h-8 cursor-pointer gap-2 text-xs font-normal">
-              <Checkbox checked={filter.exclude} onCheckedChange={(v) => patchFilter({ exclude: v === true })} />
+            <Label htmlFor="filter-exclude" className="h-8 cursor-pointer gap-2 text-xs font-normal">
+              <Checkbox id="filter-exclude" checked={filter.exclude} onCheckedChange={(v) => patchFilter({ exclude: v === true })} />
               Exclude matches
             </Label>
           </div>
@@ -136,33 +150,33 @@ export function FilterBar({
           <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
             <span className="flex w-full items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
               <Crosshair className="size-3.5" /> Trigger capture
-              <Label className="ml-auto cursor-pointer gap-2 text-xs font-normal normal-case tracking-normal">
-                <Switch checked={trigger.enabled} onCheckedChange={(v) => patchTrigger({ enabled: v })} aria-label="Enable trigger" />
+              <Label htmlFor="trigger-armed" className="ml-auto cursor-pointer gap-2 text-xs font-normal normal-case tracking-normal">
+                <Switch id="trigger-armed" checked={trigger.enabled} onCheckedChange={(v) => patchTrigger({ enabled: v })} aria-label="Enable trigger" />
                 Armed
               </Label>
             </span>
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px] text-muted-foreground">Mode</Label>
+              <Label htmlFor="trigger-mode" className="text-[11px] font-medium text-muted-foreground">Mode</Label>
               <Select value={trigger.mode} onValueChange={(v) => patchTrigger({ mode: v as TriggerConfig["mode"] })} disabled={!trigger.enabled}>
-                <SelectTrigger className="h-8 w-32 text-xs" size="sm"><span className="truncate">{labelOf(MODE_OPTIONS, trigger.mode)}</span></SelectTrigger>
+                <SelectTrigger id="trigger-mode" className="h-8 w-32 text-xs" size="sm"><span className="truncate">{labelOf(MODE_OPTIONS, trigger.mode)}</span></SelectTrigger>
                 <SelectContent>
                   {MODE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
-            <HexField label="Trigger ID" value={trigger.idHex} disabled={!trigger.enabled} onChange={(v) => patchTrigger({ idHex: v })} placeholder="any" />
-            <HexField label="Data prefix" value={trigger.dataHex} disabled={!trigger.enabled} onChange={(v) => patchTrigger({ dataHex: v })} placeholder="any" wide />
+            <HexField id="trigger-id" label="Trigger ID" value={trigger.idHex} disabled={!trigger.enabled} onChange={(v) => patchTrigger({ idHex: v })} placeholder="any" />
+            <HexField id="trigger-data" label="Data prefix" value={trigger.dataHex} disabled={!trigger.enabled} onChange={(v) => patchTrigger({ dataHex: v })} placeholder="any" wide />
             <div className="flex flex-col gap-1">
-              <Label className="text-[11px] text-muted-foreground">Direction</Label>
+              <Label htmlFor="trigger-direction" className="text-[11px] font-medium text-muted-foreground">Direction</Label>
               <Select value={trigger.direction} onValueChange={(v) => patchTrigger({ direction: v as Direction })} disabled={!trigger.enabled}>
-                <SelectTrigger className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, trigger.direction)}</span></SelectTrigger>
+                <SelectTrigger id="trigger-direction" className="h-8 w-28 text-xs" size="sm"><span className="truncate">{labelOf(DIR_OPTIONS, trigger.direction)}</span></SelectTrigger>
                 <SelectContent>{DIR_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
               </Select>
             </div>
             {trigger.mode === "count" && (
-              <NumField label="Hits" value={trigger.count} min={1} max={100000} onChange={(v) => patchTrigger({ count: v })} />
+              <NumField id="trigger-hits" label="Hits" value={trigger.count} min={1} max={100000} onChange={(v) => patchTrigger({ count: v })} />
             )}
-            <NumField label="Pre-trigger frames" value={trigger.preTrigger} min={0} max={1000} onChange={(v) => patchTrigger({ preTrigger: v })} />
+            <NumField id="trigger-pre" label="Pre-trigger frames" value={trigger.preTrigger} min={0} max={1000} onChange={(v) => patchTrigger({ preTrigger: v })} />
           </div>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             When armed, frames are buffered in a ring and only recorded once the trigger fires.
@@ -179,7 +193,7 @@ function TriggerBadge({ state, onArm }: { state: TriggerState; onArm: () => void
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="outline" size="sm" className="h-8 gap-1.5 font-mono text-[11px]" onClick={onArm}>
+        <Button variant="outline" size="sm" className={cn("h-8 gap-1.5 font-mono text-[11px]", state.phase === "waiting" && "border-warning/50 bg-warning/8 text-warning", state.phase === "fired" && "border-destructive/50 bg-destructive/10 text-destructive")} onClick={onArm}>
           <Crosshair className="size-3" />
           {label}
           {state.phase === "fired" && <RotateCcw className="size-3" />}
@@ -196,13 +210,14 @@ function clampDlc(v: string): number {
   return Math.max(0, Math.min(15, n))
 }
 
-function HexField({ label, value, onChange, placeholder, disabled, wide }: {
-  label: string; value: string; onChange: (v: string) => void; placeholder?: string; disabled?: boolean; wide?: boolean
+function HexField({ id, label, value, onChange, placeholder, disabled, wide }: {
+  id: string; label: string; value: string; onChange: (v: string) => void; placeholder?: string; disabled?: boolean; wide?: boolean
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <Label className="text-[11px] text-muted-foreground">{label}</Label>
+      <Label htmlFor={id} className="text-[11px] font-medium text-muted-foreground">{label}</Label>
       <Input
+        id={id}
         className={cn("h-8 font-mono text-xs", wide ? "w-32" : "w-20")}
         value={value}
         disabled={disabled}
@@ -214,13 +229,13 @@ function HexField({ label, value, onChange, placeholder, disabled, wide }: {
   )
 }
 
-function NumField({ label, value, min, max, onChange }: {
-  label: string; value: number; min: number; max: number; onChange: (v: number) => void
+function NumField({ id, label, value, min, max, onChange }: {
+  id: string; label: string; value: number; min: number; max: number; onChange: (v: number) => void
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <Label className="text-[11px] text-muted-foreground">{label}</Label>
-      <Input type="number" min={min} max={max} className="h-8 w-24 font-mono text-xs" value={value}
+      <Label htmlFor={id} className="text-[11px] font-medium text-muted-foreground">{label}</Label>
+      <Input id={id} type="number" min={min} max={max} className="h-8 w-24 font-mono text-xs" value={value}
         onChange={(e) => onChange(Math.max(min, Math.min(max, parseInt(e.target.value, 10) || min)))} aria-label={label} />
     </div>
   )

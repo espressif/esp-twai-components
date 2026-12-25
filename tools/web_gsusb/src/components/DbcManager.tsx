@@ -48,7 +48,7 @@ export function DbcManager({ dbc, fileName, onLoad, onClear, onError }: DbcManag
       {dbc ? (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Badge variant="secondary" className="gap-1.5 font-normal">
+            <Badge variant="secondary" className="h-8 gap-1.5 border border-border px-2.5 font-normal">
               <FileCode2 className="size-3" />
               <span className="max-w-40 truncate">{fileName || "DBC"}</span>
               <span className="text-muted-foreground">· {dbc.messages.length} msgs</span>
