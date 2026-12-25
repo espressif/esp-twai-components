@@ -11,6 +11,7 @@ import type { TriggerConfig } from "@/lib/filter"
 import { matchesTrigger, DEFAULT_TRIGGER } from "@/lib/filter"
 import { frameTimeUs } from "@/lib/busLoad"
 import type { ChannelConfig } from "@/components/Toolbar"
+import { sameStats } from "@/lib/stats"
 
 export interface DecodedSignalView {
   name: string
@@ -144,7 +145,10 @@ export function useFrameStore(options?: FrameStoreOptions) {
   /** Cached Top-IDs list and when it was last re-sorted. */
   const byIdCache = useRef<IdStat[]>([])
   const byIdAt = useRef(0)
+  const byIdDirty = useRef(false)
   const idsCapped = useRef(false)
+  /** Last published stats, to skip no-op renders on a silent bus. */
+  const lastStats = useRef<Stats>(EMPTY_STATS)
   /** Last published trigger badge: an armed, silent bus must not re-render per frame. */
   const triggerUi = useRef("")
   const firstWall = useRef<number | undefined>(undefined)
@@ -181,7 +185,8 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const frameRate = (w.length * 1000) / WINDOW_MS
       // Share of the trailing window during which the bus was busy.
       const busLoad = (busyUs / (WINDOW_MS * 1000)) * 100
-      if (now - byIdAt.current >= BY_ID_INTERVAL_MS) {
+      if (byIdDirty.current && now - byIdAt.current >= BY_ID_INTERVAL_MS) {
+        byIdDirty.current = false
         byIdAt.current = now
         byIdCache.current = [...idCounts.current.entries()]
           .map(([k, count]) => ({ id: k.slice(2), isExtended: k[0] === "E", count }))
@@ -190,7 +195,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
       }
       const c = counts.current
       const total = c.rx + c.tx
-      setStats({
+      const next: Stats = {
         rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, overflows: c.overflows, total,
         dropped: dropped.current,
         frameRate, busLoad: Math.min(100, busLoad),
@@ -198,7 +203,11 @@ export function useFrameStore(options?: FrameStoreOptions) {
         byId: byIdCache.current, idsCapped: idsCapped.current,
         anchorWallTime: firstWall.current,
         anchorHwTimestampUs: firstHwTs.current,
-      })
+      }
+      if (!sameStats(lastStats.current, next)) {
+        lastStats.current = next
+        setStats(next)
+      }
     })
   }, [])
 
@@ -319,6 +328,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const key = `${parsed.isExtended ? "E" : "S"}:${parsed.idText}`
       if (idCounts.current.has(key) || idCounts.current.size < MAX_TRACKED_IDS) {
         idCounts.current.set(key, (idCounts.current.get(key) ?? 0) + 1)
+        byIdDirty.current = true
       } else {
         idsCapped.current = true
       }
@@ -386,6 +396,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
     idCounts.current.clear()
     byIdCache.current = []
     byIdAt.current = 0
+    byIdDirty.current = false
     idsCapped.current = false
     firstWall.current = keepChannelAnchor ? channelAnchorWall.current : undefined
     firstHwTs.current = keepChannelAnchor ? channelAnchorHw.current : undefined
@@ -402,6 +413,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
     rafId.current = 0
     derivedRaf.current = 0
     setRows([])
+    lastStats.current = EMPTY_STATS
     setStats(EMPTY_STATS)
   }, [publishTrigger])
 

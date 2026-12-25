@@ -68,6 +68,16 @@ A few tips:
 | **Composer** | Type and send `cansend`-style frames, sequences and cyclic sends |
 | **Device & bus panel** | Adapter information, error counters, bus load and traffic statistics |
 
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Space` | Freeze / resume the capture list (frames keep being recorded) |
+| `Ctrl` / `Cmd` + `L` | Clear the capture list |
+| `Enter` | Send the composed frame |
+| `Ctrl` / `Cmd` + `Enter` | Send a multi-frame sequence |
+| `Esc` | Close the open popover, or clear the quick filter |
+
 ## Privacy
 
 WebGS-USB is a static web page. Captures, DBC files and settings stay in your browser; there is no account and no server involved. Anything you export is saved to your own machine.

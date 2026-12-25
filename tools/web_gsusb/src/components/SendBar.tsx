@@ -134,6 +134,23 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
+  const historyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!historyOpen) return
+    const onDown = (e: PointerEvent) => {
+      if (historyRef.current && !historyRef.current.contains(e.target as Node)) setHistoryOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHistoryOpen(false)
+    }
+    window.addEventListener("pointerdown", onDown)
+    window.addEventListener("keydown", onKey)
+    return () => {
+      window.removeEventListener("pointerdown", onDown)
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [historyOpen])
+
   // Resending a captured frame refills the composer. In sequence mode it is
   // appended as another line instead of replacing the sequence being built.
   const injectNonce = inject?.nonce ?? 0
@@ -188,93 +205,131 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
   const recent = history.slice(0, 8)
 
   return (
-    <div className="shrink-0 border-t bg-card px-3 py-3 sm:px-4">
-      <div className="flex flex-wrap items-end gap-2">
-        {/* The history toggle overlays the composer's top-right corner as before.
-            It is inset from the right edge by the scrollbar's width (right-6 in
-            sequence mode, where the textarea scrolls) and the field reserves
-            matching right padding, so the icon never touches the scrollbar and
-            no frame text runs under it. */}
-        <Label className="relative min-w-48 flex-1 gap-1 text-[11px] text-muted-foreground">
-          CAN frame · cansend syntax {sequenceMode && <span className="text-primary">· one frame per line · Ctrl+Enter sends · # lines ignored</span>}
-          {sequenceMode ? (
-            <textarea
-              className={cn("h-16 w-full resize-y rounded-md border border-input bg-transparent py-1.5 pl-3 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]", history.length > 0 ? "pr-14" : "pr-3")}
-              placeholder={"123#DEADBEEF\n456#0011\n1F334455#AA"}
-              value={text}
-              disabled={disabled}
-              onChange={(e) => { setText(e.target.value); setLastError(null) }}
-              onKeyDown={(e) => (e.ctrlKey || e.metaKey) && e.key === "Enter" && submit()}
-              aria-label="CAN frame sequence (cansend syntax, one per line)"
-            />
-          ) : (
-            <Input
-              className={cn("h-9 font-mono text-sm", history.length > 0 && "pr-9")}
-              placeholder="123#DEADBEEF"
-              value={text}
-              disabled={disabled}
-              onChange={(e) => { setText(e.target.value); setLastError(null) }}
-              onKeyDown={(e) => e.key === "Enter" && submit()}
-              aria-label="CAN frame (cansend syntax)"
-            />
-          )}
-          {history.length > 0 && (
-            <div className={cn("absolute top-0 z-20", sequenceMode ? "right-6" : "right-1")}>
-              <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setHistoryOpen((v) => !v)} aria-label="Recent frames">
-                <Clock3 className="size-3.5" />
-              </Button>
+    <div className="shrink-0 border-t bg-card px-3 pt-2.5 pb-3 sm:px-4">
+      <div className="flex flex-wrap items-end gap-2.5">
+        <div className="min-w-48 flex-1">
+          <div className="mb-1.5 flex items-center gap-2">
+            <Label htmlFor="can-frame-input" className="text-[11px] font-medium text-muted-foreground">
+              CAN frame · cansend syntax
+            </Label>
+            {sequenceMode && (
+              <span className="text-[11px] text-muted-foreground">
+                · one frame per line · <kbd className="font-mono text-foreground">Ctrl+Enter</kbd> sends · # lines ignored
+              </span>
+            )}
+          </div>
+          <div className="relative">
+            {sequenceMode ? (
+              <textarea
+                id="can-frame-input"
+                className={cn(
+                  "h-16 w-full resize-y rounded-md border border-input bg-card py-1.5 pl-3 font-mono text-sm shadow-xs transition-[color,box-shadow,border-color] outline-none hover:border-foreground/45 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/20",
+                  "pr-11",
+                )}
+                placeholder={"123#DEADBEEF\n456#0011\n1F334455#AA"}
+                value={text}
+                disabled={disabled}
+                onChange={(e) => { setText(e.target.value); setLastError(null) }}
+                onKeyDown={(e) => (e.ctrlKey || e.metaKey) && e.key === "Enter" && submit()}
+                aria-label="CAN frame sequence (cansend syntax, one per line)"
+              />
+            ) : (
+              <Input
+                id="can-frame-input"
+                className="h-9 pr-11 font-mono text-sm"
+                placeholder="123#DEADBEEF"
+                value={text}
+                disabled={disabled}
+                onChange={(e) => { setText(e.target.value); setLastError(null) }}
+                onKeyDown={(e) => e.key === "Enter" && submit()}
+                aria-label="CAN frame (cansend syntax)"
+              />
+            )}
+            <div ref={historyRef} className={cn("absolute z-20", sequenceMode ? "top-1 right-6" : "top-1/2 right-1 -translate-y-1/2")}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className={cn(
+                      "size-7 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
+                      historyOpen && "bg-muted text-foreground",
+                    )}
+                    onClick={() => setHistoryOpen((v) => !v)}
+                    aria-label="Recent frames"
+                    aria-expanded={historyOpen}
+                    aria-haspopup="true"
+                  >
+                    <Clock3 className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {history.length > 0
+                    ? "Recent & favorite frames"
+                    : "Recent frames — an expression is remembered after it has been sent"}
+                </TooltipContent>
+              </Tooltip>
               {historyOpen && (
-                <div className="absolute bottom-full right-0 mb-1 w-72 rounded-md border bg-popover p-1.5 shadow-md">
-                  <div className="flex items-center gap-1 px-1 pb-1 text-[11px] text-muted-foreground">
-                    <Clock3 className="size-3" /> Recent & favorites
-                    <button type="button" className="ml-auto" onClick={() => setHistoryOpen(false)} aria-label="Close"><X className="size-3" /></button>
+                <div role="dialog" aria-label="Recent and favorite frames" className="absolute right-0 bottom-full mb-1.5 w-80 rounded-lg border bg-popover p-1.5 text-popover-foreground shadow-lg">
+                  <div className="flex items-center gap-1.5 px-1.5 py-1 text-[11px] font-medium text-muted-foreground">
+                    <Clock3 className="size-3" /> Recent &amp; favorites
+                    <button type="button" className="ml-auto rounded p-0.5 hover:bg-muted hover:text-foreground" onClick={() => setHistoryOpen(false)} aria-label="Close history">
+                      <X className="size-3.5" />
+                    </button>
                   </div>
-                  {[...favorites, ...recent.filter((r) => !favorites.includes(r))].map((h) => (
-                    <div key={h.text} className="group flex items-center gap-1 rounded px-1 py-0.5 hover:bg-accent">
-                      <button type="button" className="shrink-0" onClick={() => toggleFavorite(h.text)} aria-label="Toggle favorite">
-                        <Star className={cn("size-3", h.favorite ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
-                      </button>
-                      <button type="button" className="min-w-0 flex-1 truncate text-left font-mono text-[11px]"
-                        onClick={() => { setText(h.text); setHistoryOpen(false) }} title={h.text}>
-                        {h.text}
-                      </button>
-                      <button type="button" className="shrink-0 opacity-0 group-hover:opacity-100" onClick={() => removeHistory(h.text)} aria-label="Remove">
-                        <X className="size-3 text-muted-foreground" />
-                      </button>
-                    </div>
-                  ))}
+                  <div className="max-h-64 overflow-y-auto">
+                    {history.length === 0 && (
+                      <p className="px-1.5 py-2 text-xs leading-relaxed text-muted-foreground">
+                        Nothing sent yet. An expression lands here after its first successful send, and can be starred to keep it at the top.
+                      </p>
+                    )}
+                    {[...favorites, ...recent.filter((r) => !favorites.includes(r))].map((h) => (
+                      <div key={h.text} className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent">
+                        <button type="button" className="shrink-0 rounded p-0.5 hover:bg-background/80" onClick={() => toggleFavorite(h.text)} aria-label="Toggle favorite" title={h.favorite ? "Unfavorite" : "Favorite"}>
+                          <Star className={cn("size-3.5", h.favorite ? "fill-amber-400 text-amber-500" : "text-muted-foreground")} />
+                        </button>
+                        <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left font-mono text-xs"
+                          onClick={() => { setText(h.text); setLastError(null); setHistoryOpen(false) }} title={h.text}>
+                          {h.text}
+                        </button>
+                        <button type="button" className="shrink-0 rounded p-0.5 text-muted-foreground opacity-60 transition-opacity hover:bg-background/80 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100" onClick={() => removeHistory(h.text)} aria-label="Remove">
+                          <X className="size-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-          )}
-        </Label>
+          </div>
+        </div>
+
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant={sequenceMode ? "secondary" : "outline"} size="icon" className="h-9 w-9"
-              onClick={() => setSequenceMode((v) => !v)} aria-label="Toggle sequence mode" aria-pressed={sequenceMode}>
+            <Button variant={sequenceMode ? "secondary" : "outline"} size="icon" className={cn("h-9 w-9", sequenceMode && "border-foreground/30")} onClick={() => setSequenceMode((v) => !v)} aria-label="Toggle sequence mode" aria-pressed={sequenceMode}>
               <ListPlus />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Multi-frame sequence — one cansend expression per line, sent in order</TooltipContent>
         </Tooltip>
-        <Label className="gap-1 text-[11px] text-muted-foreground">
-          Repeat ×
-          <Input className="h-9 w-20 font-mono" type="number" min={1} max={1000} value={repeat} disabled={disabled}
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="send-repeat" className="text-[11px] font-medium text-muted-foreground">Repeat ×</Label>
+          <Input id="send-repeat" className="h-9 w-20 font-mono text-xs" type="number" min={1} max={1000} value={repeat} disabled={disabled}
             onChange={(e) => setRepeat(e.target.value)}
             onBlur={(e) => setRepeat(String(clampInt(e.target.value, 1, 1000)))}
             title="1–1000; the field normalises when it loses focus" aria-label="Repeat count" />
-        </Label>
-        <Label className="gap-1 text-[11px] text-muted-foreground">
-          Interval · ms
-          <Input className="h-9 w-24 font-mono" type="number" min={0} step={10} value={interval} disabled={disabled}
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="send-interval" className="text-[11px] font-medium text-muted-foreground">Interval · ms</Label>
+          <Input id="send-interval" className="h-9 w-24 font-mono text-xs" type="number" min={0} step={10} value={interval} disabled={disabled}
             onChange={(e) => setIntervalMs(e.target.value)}
             onBlur={(e) => setIntervalMs(String(clampInt(e.target.value, 0, 60000)))}
             title="0–60000 ms between frames; the field normalises when it loses focus" aria-label="Interval (ms)" />
-        </Label>
+        </div>
         {sending ? (
-          <Button className="h-9" variant="destructive" onClick={stop}><Square className="size-3.5" />Stop</Button>
+          <Button className="h-9" variant="destructive" onClick={stop}><Square className="size-3.5 fill-current" />Stop</Button>
         ) : (
-          <Button className="h-9" onClick={submit} disabled={disabled || !text.trim()}><Send />Send</Button>
+          <Button variant="default" className="h-9 px-4" onClick={submit} disabled={disabled || !text.trim()}><Send />Send</Button>
         )}
       </div>
 
@@ -293,17 +348,17 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
               onClick={() => setText(s.token)}
               title={needsFd ? (fdHint ?? `Enable CAN FD to send ${s.token}`) : `Use ${s.token}`}
               className={cn(
-                "group inline-flex items-center overflow-hidden rounded-md border border-border/70 transition-colors hover:border-foreground/50 hover:text-foreground",
-                needsFd && "opacity-60",
+                "group inline-flex items-center overflow-hidden rounded-md border border-border bg-card transition-colors hover:border-foreground/40 hover:bg-muted",
+                needsFd && "border-dashed opacity-70",
               )}
             >
-              <span className="bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground transition-colors group-hover:bg-accent">{s.token}</span>
-              <span className="px-1.5 py-0.5">{s.label}</span>
+              <span className="bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground group-hover:bg-accent">{s.token}</span>
+              <span className="px-1.5 py-0.5 text-muted-foreground group-hover:text-foreground">{s.label}</span>
             </button>
           )
         })}
         {favorites.length > 0 && (
-          <span className="flex items-center gap-1"><Star className="size-3 fill-amber-400 text-amber-400" />{favorites.length} favorite{favorites.length > 1 ? "s" : ""}</span>
+          <span className="flex items-center gap-1"><Star className="size-3 fill-amber-400 text-amber-500" />{favorites.length} favorite{favorites.length > 1 ? "s" : ""}</span>
         )}
         {hint && (
           <span role="status" className="font-medium text-destructive">{hint}</span>
@@ -317,7 +372,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
             className={cn(
               "font-mono",
               preview.kind === "error" && "text-destructive",
-              preview.kind === "warn" && "text-amber-600 dark:text-amber-400",
+              preview.kind === "warn" && "text-warning",
               preview.kind === "ok" && "text-muted-foreground",
             )}
           >
@@ -330,7 +385,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
               <LoaderCircle className="mr-1 inline size-3 animate-spin" />
               Sending {progress.sent}/{progress.total} · acked {progress.confirmed}
               {progress.failed > 0 && <b className="text-destructive"> · TX✗ {progress.failed}</b>}
-              {progress.unconfirmed > 0 && <b className="text-amber-600 dark:text-amber-400"> · no echo {progress.unconfirmed}</b>}
+              {progress.unconfirmed > 0 && <b className="text-warning"> · no echo {progress.unconfirmed}</b>}
             </span>
           )}
           {!sending && lastError && (
@@ -340,9 +395,9 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
             <span className="text-muted-foreground" title="acked = adapter echo confirmed the frame on the bus; TX✗ = echoed as failed; no echo = handed off but never echoed">
               Last send: {lastResult.sent} frame{lastResult.sent === 1 ? "" : "s"} · acked {lastResult.confirmed}
               {lastResult.failed > 0 && <b className="text-destructive"> · TX✗ {lastResult.failed}</b>}
-              {lastResult.unconfirmed > 0 && <b className="text-amber-600 dark:text-amber-400"> · no echo {lastResult.unconfirmed}</b>}
+              {lastResult.unconfirmed > 0 && <b className="text-warning"> · no echo {lastResult.unconfirmed}</b>}
               {lastResult.aborted && (
-                <b className="text-amber-600 dark:text-amber-400"> · {lastResult.abortReason === "user" ? "stopped" : "aborted (channel stopped / bus-off)"}</b>
+                <b className="text-warning"> · {lastResult.abortReason === "user" ? "stopped" : "aborted (channel stopped / bus-off)"}</b>
               )}
             </span>
           )}

@@ -115,17 +115,29 @@ export default function App() {
     trigger, dbc, config: activeConfig ?? config,
   })
 
+  const filterActive = useMemo(() => isFilterActive(filter), [filter])
   // Filtering is a pure view over the full capture; computed once and shared by
-  // the filter bar (count), the table and the "export filtered" action.
-  const filteredRows = useMemo(() => rows.filter((r) => matchesFilter(r, filter, r.dbcText)), [rows, filter])
+  // the filter bar (count), the table and the "export filtered" action. With no
+  // active filter, share the array identity so a render never re-runs it.
+  const filteredRows = useMemo(
+    () => (filterActive ? rows.filter((r) => matchesFilter(r, filter, r.dbcText)) : rows),
+    [rows, filter, filterActive],
+  )
   // Stable identity: FrameRowView rows are memoised and a fresh object here
   // would defeat that on every app render.
   const mergedWidths = useMemo(() => ({ ...DEFAULT_WIDTHS, ...widths }), [widths])
-  const filterActive = useMemo(() => isFilterActive(filter), [filter])
-
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark")
   }, [theme])
+
+  useEffect(() => {
+    if (!deviceOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDeviceOpen(false)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [deviceOpen])
 
   // The first version stored an empty pair while the boxes only showed placeholders.
   // An empty pair is left out of the chooser, which Chrome reports as no compatible device.
@@ -178,6 +190,10 @@ export default function App() {
 
   const resetConnectionState = useCallback(() => {
     endSession()
+    // A freeze is a view state of one session. Leaving it set would open the
+    // next session frozen, with its frames queued out of sight.
+    setPaused(false)
+    setFramePaused(false)
     deviceRef.current = null
     setConnected(false)
     setRunning(false)
@@ -186,7 +202,7 @@ export default function App() {
     // A new session must not inherit the previous adapter's capture/stats or
     // channel-start anchor (a plain Clear keeps the latter).
     clear(false)
-  }, [clear, endSession])
+  }, [clear, endSession, setFramePaused])
 
   const startChannel = useCallback(async (dev: GsUsbDevice) => {
     const options = startOptions(dev)
@@ -506,14 +522,14 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
         e.preventDefault()
         clear()
-      } else if (e.code === "Space" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else if (e.code === "Space" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && connected) {
         e.preventDefault()
         togglePause(!paused)
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [clear, togglePause, paused])
+  }, [clear, togglePause, paused, connected])
 
   useEffect(() => {
     return () => {
@@ -522,6 +538,25 @@ export default function App() {
       void deviceRef.current?.disconnect().catch(() => {})
     }
   }, [])
+
+  const handleConfigChange = useCallback((patch: Partial<ChannelConfig>) => {
+    setConfig((prev) => ({ ...prev, ...patch }))
+  }, [setConfig])
+  const handleCustomIdChange = useCallback((patch: { vid?: string; pid?: string }) => {
+    setCustomUsbId((prev) => ({ ...prev, ...patch }))
+  }, [setCustomUsbId])
+  const clearFilter = useCallback(() => setFilter(DEFAULT_FILTER), [setFilter])
+  const handleClear = useCallback(() => clear(), [clear])
+  const handleDismissError = useCallback(() => setError(null), [])
+  const handleToggleTheme = useCallback(() => setTheme((prev) => (prev === "dark" ? "light" : "dark")), [setTheme])
+  const handleOpenDevice = useCallback(() => setDeviceOpen(true), [])
+  const handleCloseDevice = useCallback(() => setDeviceOpen(false), [])
+  const handleDbcLoad = useCallback((parsed: DbcDatabase, name: string, text: string) => {
+    setDbcText(text)
+    setDbcFileName(name)
+    showNotice(`DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`, 6000, "dbc")
+  }, [setDbcText, setDbcFileName, showNotice])
+  const handleDbcClear = useCallback(() => { setDbcText(""); setDbcFileName("") }, [setDbcText, setDbcFileName])
 
   const panelClass = "flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4"
   const panelProps = { info: deviceInfo, running, busStatus, stats }
@@ -556,7 +591,7 @@ export default function App() {
               </span>
             )}
             {paused && (
-              <span className="flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-1 font-mono text-[10px] text-amber-600 dark:text-amber-400">
+              <span className="flex items-center gap-1.5 rounded border border-warning/40 bg-warning/8 px-1.5 py-1 font-mono text-[10px] text-warning">
                 {running ? "VIEW FROZEN · recording" : "VIEW FROZEN"}
               </span>
             )}
@@ -574,7 +609,7 @@ export default function App() {
             {!wide && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" onClick={() => setDeviceOpen(true)} aria-label="Show device panel"><Activity /></Button>
+                  <Button variant="ghost" size="icon-sm" onClick={handleOpenDevice} aria-label="Show device panel"><Activity /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Device & Bus (statistics / TEC / REC)</TooltipContent>
               </Tooltip>
@@ -590,7 +625,7 @@ export default function App() {
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label="Toggle theme">
+                <Button variant="ghost" size="icon-sm" onClick={handleToggleTheme} aria-label="Toggle theme">
                   {theme === "dark" ? <Sun /> : <Moon />}
                 </Button>
               </TooltipTrigger>
@@ -600,10 +635,10 @@ export default function App() {
         </header>
 
         {error && (
-          <ErrorBanner error={error} os={os} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={() => setError(null)} />
+          <ErrorBanner error={error} os={os} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={handleDismissError} />
         )}
         {notice && (
-          <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+          <div className="flex shrink-0 items-center gap-2 border-b bg-warning/8 px-4 py-1.5 text-xs text-warning">
             {notice.icon === "dbc" ? <FileCode2 className="size-3.5 shrink-0" /> : <Usb className="size-3.5 shrink-0" />}
             <span className="flex-1">{notice.msg}</span>
             <Button variant="ghost" size="icon-sm" className="size-6" onClick={hideNotice} aria-label="Dismiss notice"><X className="size-3" /></Button>
@@ -637,10 +672,10 @@ export default function App() {
           features={deviceInfo?.features ?? 0}
           channels={deviceInfo?.channels ?? 1}
           config={config}
-          onConfigChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+          onConfigChange={handleConfigChange}
           customVid={customUsbId.vid}
           customPid={customUsbId.pid}
-          onCustomIdChange={(patch) => setCustomUsbId((prev) => ({ ...prev, ...patch }))}
+          onCustomIdChange={handleCustomIdChange}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
           onStart={handleStart}
@@ -650,8 +685,8 @@ export default function App() {
             <DbcManager
               dbc={dbc}
               fileName={dbcFileName}
-              onLoad={(parsed, name, text) => { setDbcText(text); setDbcFileName(name); showNotice(`DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`, 6000, "dbc") }}
-              onClear={() => { setDbcText(""); setDbcFileName("") }}
+              onLoad={handleDbcLoad}
+              onClear={handleDbcClear}
               onError={setError}
             />
           }
@@ -675,7 +710,7 @@ export default function App() {
               allRows={rows}
               stats={stats}
               trigger={triggerState}
-              onClear={clear}
+              onClear={handleClear}
               paused={paused}
               running={running}
               connected={connected}
@@ -689,6 +724,7 @@ export default function App() {
               clockOffsetUs={clockOffsetUs}
               onResend={resendFrame}
               os={os}
+              onClearFilter={clearFilter}
             />
             <SendBar
               fdEnabled={fdActive}
@@ -708,7 +744,7 @@ export default function App() {
             deviceOpen && (
               <div className="fixed inset-0 z-40 flex justify-end bg-black/40" onClick={() => setDeviceOpen(false)}>
                 <div className="h-full" onClick={(e) => e.stopPropagation()}>
-                  <DevicePanel {...panelProps} className={`${panelClass} h-full w-[min(20rem,88vw)] shadow-xl`} onClose={() => setDeviceOpen(false)} />
+                  <DevicePanel {...panelProps} className={`${panelClass} h-full w-[min(20rem,88vw)] shadow-xl`} onClose={handleCloseDevice} />
                 </div>
               </div>
             )

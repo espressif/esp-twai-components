@@ -72,7 +72,7 @@ export function DevicePanel({ info, running, busStatus, stats, className = "hidd
         <Row label="CAN clock" value={`${(info.fclkCan / 1e6).toFixed(0)} MHz`} mono />
         <div className="flex items-center gap-2">
           <span className="w-20 shrink-0 text-xs text-muted-foreground">CAN FD</span>
-          <Badge variant={info.fdCapable ? "default" : "secondary"}>{info.fdCapable ? "Supported" : "Not supported"}</Badge>
+          <Badge variant={info.fdCapable ? "secondary" : "outline"} className="border-border">{info.fdCapable ? "Supported" : "Not supported"}</Badge>
         </div>
       </section>
 
@@ -104,9 +104,16 @@ export function DevicePanel({ info, running, busStatus, stats, className = "hidd
       <section className="space-y-2.5">
         <SectionTitle>Bus statistics</SectionTitle>
         <div className="grid grid-cols-2 gap-2">
-          <StatCard icon={<Gauge className="size-3.5" />} label="Bus load" value={`${stats.busLoad.toFixed(1)}%`} highlight={stats.busLoad > 70} />
-          <StatCard icon={<Radio className="size-3.5" />} label="Frame rate" value={`${stats.frameRate.toFixed(0)} fps`} />
-          <StatCard icon={<TriangleAlert className="size-3.5" />} label="Error rate" value={`${stats.errorRate.toFixed(1)}%`} highlight={stats.errorRate > 0} />
+          {/* Rate cards read "—" while the channel is stopped: 0.0% and 0 fps
+              are measurements, and there is nothing measuring yet. */}
+          <StatCard icon={<Gauge className="size-3.5" />} label="Bus load"
+            value={running ? `${stats.busLoad.toFixed(1)}%` : "—"}
+            highlight={running && stats.busLoad > 70} />
+          <StatCard icon={<Radio className="size-3.5" />} label="Frame rate"
+            value={running ? `${stats.frameRate.toFixed(0)} fps` : "—"} />
+          <StatCard icon={<TriangleAlert className="size-3.5" />} label="Error rate"
+            value={running ? `${stats.errorRate.toFixed(1)}%` : "—"}
+            highlight={running && stats.errorRate > 0} />
           <StatCard label="Total" value={stats.total.toLocaleString()} />
           <StatCard icon={<TriangleAlert className="size-3.5" />} label="TX failures" value={stats.txFailed.toLocaleString()}
             highlight={stats.txFailed > 0}
@@ -137,7 +144,7 @@ export function DevicePanel({ info, running, busStatus, stats, className = "hidd
                       {it.id}{it.isExtended ? " E" : ""}
                     </span>
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <div className="h-full rounded-full bg-primary/70" style={{ width: `${pct}%` }} />
+                      <div className="h-full rounded-full bg-foreground/45" style={{ width: `${pct}%` }} />
                     </div>
                     <span className="w-12 shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">{it.count}</span>
                   </div>
@@ -165,7 +172,7 @@ function formatVersion(v: number): string {
 }
 
 function stateVariant(state: number): "default" | "secondary" | "destructive" | "outline" {
-  if (state === 0) return "default"
+  if (state === 0) return "secondary"
   if (state === 3) return "destructive"
   if (state === 1 || state === 2) return "outline"
   return "secondary"
@@ -202,7 +209,7 @@ function ErrorBar({ label, value }: { label: string; value: number }) {
   const pct = Math.min(100, (value / 256) * 100)
   // Same thresholds as the error states: <96 active (green), 96..127 warning
   // (amber), >=128 passive / bus-off (red).
-  const color = value < 96 ? "bg-primary" : value < 128 ? "bg-amber-500" : "bg-destructive"
+  const color = value < 96 ? "bg-tx" : value < 128 ? "bg-warning" : "bg-destructive"
   return (
     <div className="flex items-center gap-2">
       <span className="w-20 shrink-0 text-xs text-muted-foreground">{label}</span>

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Send, TriangleAlert } from "lucide-react"
+import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Send, TriangleAlert, Copy, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -18,13 +18,19 @@ import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsus
 import { MAX_ROWS, type FrameRow, type Stats, type TriggerState } from "@/hooks/useFrameStore"
 import { ROW_HEIGHT, useVirtualRows } from "@/hooks/useVirtualRows"
 
+/**
+ * Frame-type chips. Classic frames stay plain muted chips; anything else
+ * (extended ID, CAN FD, FD with bit-rate switch, remote, error) gets an
+ * outline and/or extra weight, because bg-accent and bg-muted were close
+ * enough that FD and STD read as the same chip.
+ */
 const KIND_STYLE: Record<FrameKind, string> = {
   STD: "bg-muted text-muted-foreground",
-  EXT: "bg-muted text-muted-foreground",
-  FD: "bg-muted text-foreground",
-  "FD-BRS": "bg-muted text-foreground",
-  RTR: "bg-muted text-foreground",
-  ERR: "bg-destructive/10 text-destructive",
+  EXT: "border border-foreground/25 bg-muted text-foreground",
+  FD: "border border-foreground/45 bg-card font-semibold text-foreground",
+  "FD-BRS": "border border-foreground/45 bg-foreground/10 font-semibold text-foreground",
+  RTR: "border border-dashed border-foreground/35 bg-muted text-foreground",
+  ERR: "border border-destructive/40 bg-destructive/10 text-destructive",
 }
 
 export type TimeMode = "relative" | "wall" | "device"
@@ -99,6 +105,9 @@ interface FrameRowViewProps {
   row: FrameRow
   /** previous displayed row, for the Δt column */
   prev: FrameRow | undefined
+  /** zebra banding, taken from the position in the displayed list: the
+   *  sequence number stops alternating once a filter thins the list */
+  striped: boolean
   selected: boolean
   timeMode: TimeMode
   anchorWall: number | undefined
@@ -124,7 +133,7 @@ interface FrameRowViewProps {
  * row in the window.
  */
 const FrameRowView = memo(function FrameRowView({
-  row, prev, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend, onMeasure,
+  row, prev, striped, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend, onMeasure,
 }: FrameRowViewProps) {
   const p = row.parsed
   const w = (key: string) => widths[key] ?? 100
@@ -166,7 +175,14 @@ const FrameRowView = memo(function FrameRowView({
         type="button"
         onClick={() => onToggle(row.seq)}
         className={cn(
-          "flex h-7 w-full items-center gap-3 border-b border-border/40 px-4 text-left transition-colors hover:bg-accent/60",
+          "flex h-7 w-full items-center gap-3 border-b border-border/40 px-4 text-left transition-colors hover:bg-accent",
+          // `odd:` never alternated, because every row is the first child of
+          // its own div, and the sequence number stops alternating under a
+          // filter: the stripe follows the position in the displayed list.
+          striped && "bg-row-stripe",
+          // The highlights must stay after the stripe: twMerge keeps only the
+          // last background class, and the stylesheet itself sorts
+          // .bg-row-stripe after them.
           selected && "bg-accent",
           p.isError && "bg-destructive/5",
           row.txFailed && "bg-destructive/5",
@@ -246,10 +262,12 @@ interface FrameTableProps {
   onResend: (text: string) => void
   /** detected platform, so the setup notes match the machine */
   os: OperatingSystem
+  /** drop every filter condition, offered when a filter hides the whole capture */
+  onClearFilter?: () => void
 }
 
-export function FrameTable({
-  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend, os,
+export const FrameTable = memo(function FrameTable({
+  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend, os, onClearFilter,
 }: FrameTableProps) {
   const [autoScroll, setAutoScroll] = useState(true)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
@@ -333,8 +351,15 @@ export function FrameTable({
     const onDown = (e: PointerEvent) => {
       if (exportRef.current && !exportRef.current.contains(e.target as Node)) setExportOpen(false)
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExportOpen(false)
+    }
     window.addEventListener("pointerdown", onDown)
-    return () => window.removeEventListener("pointerdown", onDown)
+    window.addEventListener("keydown", onKey)
+    return () => {
+      window.removeEventListener("pointerdown", onDown)
+      window.removeEventListener("keydown", onKey)
+    }
   }, [exportOpen])
 
   const doExport = (fmt: ExportFormat, useFiltered: boolean) => {
@@ -406,34 +431,87 @@ export function FrameTable({
           </span>
         </div>
       )}
-      <div ref={scrollRef} onScroll={onScroll} className="capture-surface min-h-0 flex-1 overflow-auto font-mono text-xs">
-        <div className="min-h-full" style={{ minWidth }}>
-          <div ref={headerRef} className="sticky top-0 z-10 flex items-center gap-3 border-b bg-card px-4 py-2 text-[11px] tracking-wide text-muted-foreground">
-            {fixedCols.map((c) => (
-              <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
-                {c.label && (
-                  <span
-                    className={cn(c.key === "dlc" && "block text-right")}
-                    title={c.key === "dt" && filterActive
-                      ? "Filter active: Δt is the distance to the previous visible row, not the previous frame on the bus"
-                      : c.key === "dlc" ? "Payload byte count (hover a row value for the wire DLC code)" : undefined}
-                  >
-                    {c.key === "dt" && filterActive ? "Δt*" : c.label}
-                  </span>
-                )}
-                {c.key !== "chev" && (
-                  <span
-                    onPointerDown={(e) => startResize(c.key, e)}
-                    className="absolute -right-1.5 top-0 h-full w-3 cursor-col-resize touch-none"
-                    title="Drag to resize"
-                  />
-                )}
+      {/* The list and its empty state are siblings rather than nested. The list
+          is as wide as the column layout (it scrolls sideways on a narrow
+          pane), so a message centred inside it centres on that hidden width
+          instead of on the pane the user is actually looking at. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          className={cn(
+            "capture-surface min-h-0 flex-1 font-mono text-xs",
+            rows.length > 0 ? "overflow-auto" : "overflow-hidden",
+          )}
+        >
+          <div className="min-h-full" style={{ minWidth }}>
+            <div ref={headerRef} className="sticky top-0 z-10 flex items-center gap-3 border-b border-border/80 bg-card px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+              {fixedCols.map((c) => (
+                <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
+                  {c.label && (
+                    <span
+                      className={cn(c.key === "dlc" && "block text-right")}
+                      title={c.key === "dt" && filterActive
+                        ? "Filter active: Δt is the distance to the previous visible row, not the previous frame on the bus"
+                        : c.key === "dlc" ? "Payload byte count (hover a row value for the wire DLC code)" : undefined}
+                    >
+                      {c.key === "dt" && filterActive ? "Δt*" : c.label}
+                    </span>
+                  )}
+                  {c.key !== "chev" && (
+                    <span
+                      onPointerDown={(e) => startResize(c.key, e)}
+                      className="absolute -right-1.5 top-0 h-full w-3 cursor-col-resize touch-none"
+                      title="Drag to resize"
+                    />
+                  )}
+                </div>
+              ))}
+              <span className="min-w-0 flex-1">Data / Signals</span>
+            </div>
+            {rows.length > 0 && (
+              <div>
+                {/* The rows outside the window are replaced by two spacers, so the
+                    scroll height stays exact while the DOM holds only what is
+                    near the viewport. */}
+                {range.padTop > 0 && <div style={{ height: range.padTop }} aria-hidden />}
+                {rows.slice(range.start, range.end).map((row, i) => {
+                  const idx = range.start + i
+                  return (
+                    <FrameRowView
+                      key={row.seq}
+                      row={row}
+                      prev={idx > 0 ? rows[idx - 1] : undefined}
+                      striped={idx % 2 === 1}
+                      selected={expanded.has(row.seq)}
+                      timeMode={timeMode}
+                      anchorWall={anchorWall}
+                      anchorHw={anchorHw}
+                      showName={showName}
+                      showChannel={showChannel}
+                      filterActive={filterActive}
+                      widths={widths}
+                      clockOffsetUs={clockOffsetUs}
+                      onToggle={toggleExpanded}
+                      onResend={onResend}
+                      onMeasure={reportMeasure}
+                    />
+                  )
+                })}
+                {range.padBottom > 0 && <div style={{ height: range.padBottom }} aria-hidden />}
               </div>
-            ))}
-            <span className="min-w-0 flex-1">Data / Signals</span>
+            )}
           </div>
-          {rows.length === 0 ? (
-            <div className="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-8 text-muted-foreground">
+        </div>
+
+        {/* Empty state, laid over the list rather than inside it, so it centres
+            on the visible pane no matter how wide the column layout gets. It
+            starts below the sticky header and scrolls on its own: min-h-full
+            keeps the message centred while it fits, and once the setup notes
+            make it taller it starts at the top, where a scroll can reach it. */}
+        {rows.length === 0 && (
+          <div className="absolute inset-x-0 bottom-0 overflow-y-auto" style={{ top: headerHeight }}>
+            <div className="pointer-events-none flex min-h-full flex-col items-center justify-center gap-2 px-4 pt-3 pb-10 text-center text-muted-foreground">
               <p className="font-sans text-sm">
                 {allRows.length === 0
                   ? trigger.phase === "waiting"
@@ -442,9 +520,9 @@ export function FrameTable({
                   : "No frames match the filter"}
               </p>
               {allRows.length === 0 && !running && !connected && (
-                <div className="mt-2 w-full max-w-xl font-sans text-xs leading-relaxed">
+                <div className="pointer-events-auto mt-2 w-full max-w-xl font-sans text-xs leading-relaxed">
                   {!GsUsbDevice.isSupported() ? (
-                    <div className="rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-foreground">
+                    <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-foreground">
                       <p className="font-semibold">This browser cannot open the adapter</p>
                       <p className="mt-0.5 text-muted-foreground">
                         The page needs WebUSB, which only Chromium-based browsers provide. Open it in Chrome or Edge, over{" "}
@@ -458,39 +536,21 @@ export function FrameTable({
                   )}
                 </div>
               )}
+              {allRows.length > 0 && rows.length === 0 && (
+                <div className="pointer-events-auto flex flex-col items-center gap-2 font-sans text-xs text-muted-foreground">
+                  <p>
+                    {allRows.length.toLocaleString()} frame{allRows.length === 1 ? "" : "s"} captured, all hidden by the current filter.
+                  </p>
+                  {onClearFilter && (
+                    <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onClearFilter}>
+                      Clear filter
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
-          ) : (
-            <div>
-              {/* The rows outside the window are replaced by two spacers, so the
-                  scroll height stays exact while the DOM holds only what is
-                  near the viewport. */}
-              {range.padTop > 0 && <div style={{ height: range.padTop }} aria-hidden />}
-              {rows.slice(range.start, range.end).map((row, i) => {
-                const idx = range.start + i
-                return (
-                  <FrameRowView
-                    key={row.seq}
-                    row={row}
-                    prev={idx > 0 ? rows[idx - 1] : undefined}
-                    selected={expanded.has(row.seq)}
-                    timeMode={timeMode}
-                    anchorWall={anchorWall}
-                    anchorHw={anchorHw}
-                    showName={showName}
-                    showChannel={showChannel}
-                    filterActive={filterActive}
-                    widths={widths}
-                    clockOffsetUs={clockOffsetUs}
-                    onToggle={toggleExpanded}
-                    onResend={onResend}
-                    onMeasure={reportMeasure}
-                  />
-                )
-              })}
-              {range.padBottom > 0 && <div style={{ height: range.padBottom }} aria-hidden />}
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Status + export bar */}
@@ -516,7 +576,8 @@ export function FrameTable({
         </Tooltip>
 
         <div className="relative" ref={exportRef}>
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setExportOpen((v) => !v)} disabled={allRows.length === 0}>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setExportOpen((v) => !v)}
+            disabled={allRows.length === 0} aria-expanded={exportOpen} aria-haspopup="menu">
             Export <ChevronDown className="size-3" />
           </Button>
           {exportOpen && (
@@ -525,20 +586,22 @@ export function FrameTable({
                 <div key={fmt} className="flex items-center justify-between gap-1 rounded px-2 py-1 text-xs hover:bg-accent">
                   <span className="font-mono uppercase">{fmt === "candump" ? "candump .log" : `.${fmt}`}</span>
                   <span className="flex gap-1">
-                    <button type="button" className="rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground"
+                    <button type="button" className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
                       onClick={() => doExport(fmt, false)} title="Export all captured frames">All</button>
-                    <button type="button" className="rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground"
-                      onClick={() => doExport(fmt, true)} disabled={rows.length === 0} title="Export only frames matching the current filter">Filtered</button>
+                    <button type="button" className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => doExport(fmt, true)} disabled={!filterActive || rows.length === 0}
+                      title={filterActive ? "Export only frames matching the current filter" : "Enable a filter to export a subset"}>Filtered</button>
                   </span>
                 </div>
               ))}
               {stats.dropped > 0 && (
-                <p className="px-2 py-1 text-[10px] leading-relaxed text-amber-600 dark:text-amber-400">
+                <p className="px-2 py-1 text-[10px] leading-relaxed text-warning">
                   The list only kept the most recent {MAX_ROWS.toLocaleString()} frames — {stats.dropped.toLocaleString()} older ones are gone, so no export can contain them.
                 </p>
               )}
               <p className="px-2 py-1 text-[10px] leading-relaxed text-muted-foreground">
-                candump .log / CSV / Vector ASC / Vector BLF. "Filtered" exports the current filter result.
+                candump .log / CSV / Vector ASC / Vector BLF. "Filtered" exports the current filter result
+                {filterActive ? "." : " — no filter is active, so use All."}
               </p>
             </div>
           )}
@@ -562,7 +625,7 @@ export function FrameTable({
             </span>
           )}
           {paused && (
-            <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400"
+            <span className="flex items-center gap-1 text-warning"
               title={running ? "View frozen: incoming frames are still recorded" : "View frozen"}>
               <Pause className="size-3" /> frozen
             </span>
@@ -576,6 +639,38 @@ export function FrameTable({
         </div>
       </div>
     </div>
+  )
+})
+
+/** Copy a frame's cansend text. The icon swaps to a check for a moment —
+ *  the clipboard API gives no other feedback, and the expanded panel has
+ *  several near-identical buttons. */
+function CopyFrame({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="size-6 shrink-0"
+      title="Copy this frame's cansend text"
+      aria-label="Copy frame text"
+      onClick={() => {
+        // Timed from the moment the copy is confirmed, so a slow clipboard
+        // cannot cut the check mark short.
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            window.clearTimeout(timer.current)
+            setCopied(true)
+            timer.current = window.setTimeout(() => setCopied(false), 1200)
+          },
+          () => setCopied(false),
+        )
+      }}
+    >
+      {copied ? <Check className="size-3 text-tx" /> : <Copy className="size-3" />}
+    </Button>
   )
 }
 
@@ -608,6 +703,7 @@ function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow
         <dt className="text-muted-foreground">candump</dt>
         <dd className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{frameToCanutils(p)}</span>
+          <CopyFrame text={frameToCanutils(p)} />
           {!p.isError && (
             <Button variant="ghost" size="icon-sm" className="size-6 shrink-0"
               title="Put this frame back in the composer" aria-label="Resend this frame"
