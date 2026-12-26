@@ -141,7 +141,11 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
       if (historyRef.current && !historyRef.current.contains(e.target as Node)) setHistoryOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHistoryOpen(false)
+      // preventDefault marks the key as taken, so an open tour leaves it here.
+      if (e.key === "Escape") {
+        e.preventDefault()
+        setHistoryOpen(false)
+      }
     }
     window.addEventListener("pointerdown", onDown)
     window.addEventListener("keydown", onKey)
@@ -205,7 +209,7 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
   const recent = history.slice(0, 8)
 
   return (
-    <div className="shrink-0 border-t bg-card px-3 pt-2.5 pb-3 sm:px-4">
+    <div className="shrink-0 border-t bg-card px-3 pt-2.5 pb-3 sm:px-4" data-coachmark="composer">
       <div className="flex flex-wrap items-end gap-2.5">
         <div className="min-w-48 flex-1">
           <div className="mb-1.5 flex items-center gap-2">
@@ -245,7 +249,9 @@ export function SendBar({ fdEnabled, fdHint, disabled, hint, onSend, inject, his
                 aria-label="CAN frame (cansend syntax)"
               />
             )}
-            <div ref={historyRef} className={cn("absolute z-20", sequenceMode ? "top-1 right-6" : "top-1/2 right-1 -translate-y-1/2")}>
+            {/* z-20 lifts the popover over the capture list's sticky header. Kept to the open
+                state: on a closed history it would also lift the button over the tour's scrim. */}
+            <div ref={historyRef} className={cn("absolute", historyOpen && "z-20", sequenceMode ? "top-1 right-6" : "top-1/2 right-1 -translate-y-1/2")}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button

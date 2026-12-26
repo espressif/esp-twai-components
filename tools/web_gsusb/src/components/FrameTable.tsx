@@ -352,7 +352,11 @@ export const FrameTable = memo(function FrameTable({
       if (exportRef.current && !exportRef.current.contains(e.target as Node)) setExportOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExportOpen(false)
+      // preventDefault marks the key as taken, so an open tour leaves it here.
+      if (e.key === "Escape") {
+        e.preventDefault()
+        setExportOpen(false)
+      }
     }
     window.addEventListener("pointerdown", onDown)
     window.addEventListener("keydown", onKey)
@@ -417,7 +421,7 @@ export const FrameTable = memo(function FrameTable({
   const minWidth = fixedCols.reduce((n, c) => n + w(c.key) + 12, 0) + 240
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col" data-coachmark="capture">
       {/* An adapter FIFO overflow is the only proof that the capture is missing
           frames the device actually received. Everything else in this page can
           be reconstructed; this cannot, so it gets a banner rather than a

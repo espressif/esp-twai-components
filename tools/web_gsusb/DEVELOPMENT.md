@@ -39,13 +39,16 @@ src/
 │   └── export.ts   # candump / CSV / Vector ASC / Vector BLF exporters
 ├── hooks/          # frame buffer (rAF batching, stats, trigger), persisted state
 ├── components/     # Toolbar / FilterBar / FrameTable / SendBar / DevicePanel / DbcManager
-│   └── ui/         # shadcn/ui primitives (Radix + Tailwind)
+│   │               # CoachmarkTour (first-run tour; steps in lib/tour.ts)
+│   └── ui/         # shadcn/ui primitives (Radix + Tailwind) + coachmark.tsx
 ├── lib/            # filter.ts, busLoad.ts, channelConfig.ts, platform.ts,
-│                   # sendHistory.ts, utils.ts
+│                   # sendHistory.ts, coachmark.ts (card placement), tour.ts, utils.ts
 └── App.tsx         # composition & connection state machine
 ```
 
 The protocol layer is intentionally framework-free. `device.ts` owns the USB device and emits decoded frame events; React only renders them. Incoming frames are buffered and flushed once per animation frame, with a 5,000-row rolling window, so a saturated bus does not stall the UI.
+
+Two rules keep the page's overlays out of each other's way. The guided tour's layer is `z-15`: above the capture list's sticky header (`z-10`) and below everything that pops up (`z-20` and up), so a control a tour step points at stays usable while the tour is open — a new popup goes at `z-20` or higher. And an overlay that closes on Escape calls `preventDefault()` on the key it takes: the tour closes on an Escape only when nothing else did, so one key dismisses one layer.
 
 ## Protocol handshake
 

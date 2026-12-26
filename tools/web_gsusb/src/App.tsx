@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Usb, TriangleAlert, X, CircleHelp, Sun, Moon, CirclePause, CirclePlay, Activity, FileCode2 } from "lucide-react"
+import { Usb, TriangleAlert, X, Sun, Moon, CirclePause, CirclePlay, Activity, FileCode2, Compass } from "lucide-react"
 import { GsUsbDevice, parseUsbId } from "@/gsusb/device"
 import { BUS_OFF, ChannelBusState, type BusStatus } from "@/gsusb/busState"
 import { GS_CAN_FEATURE_GET_STATE } from "@/gsusb/protocol"
@@ -20,6 +20,7 @@ import { SendBar, type SendResult, type SendProgress, type SendHistoryEntry } fr
 import { DevicePanel, type DeviceInfo } from "@/components/DevicePanel"
 import { DbcManager } from "@/components/DbcManager"
 import { ErrorBanner } from "@/components/ErrorBanner"
+import { CoachmarkTour } from "@/components/CoachmarkTour"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
 import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
@@ -72,6 +73,11 @@ export default function App() {
   const [dbcText, setDbcText] = usePersistentState<string>("dbc", "", () =>
     showNotice("Storage quota exceeded — the DBC stays loaded for this session but will not survive a reload.", 10000, "dbc"))
   const [dbcFileName, setDbcFileName] = usePersistentState<string>("dbcname", "")
+  /** The tour shows itself once; the header button reopens it afterwards. */
+  const [tourSeen, setTourSeen] = usePersistentState<boolean>("tourseen", false)
+  const [tourOpen, setTourOpen] = useState(false)
+  /** Bumped on every open: a click on the header button while the tour is showing starts it over. */
+  const [tourRun, setTourRun] = useState(0)
 
   const [connected, setConnected] = useState(false)
   const [running, setRunning] = useState(false)
@@ -101,6 +107,26 @@ export default function App() {
   const wide = useMediaQuery("(min-width: 1024px)")
   // The platform never changes while the page is open, so it is read once.
   const os = useMemo(() => detectOs(), [])
+
+  // First visit only. Deferred one frame so the anchored controls — including
+  // the device sidebar, which depends on the breakpoint — have been laid out
+  // before a step tries to measure them.
+  useEffect(() => {
+    if (tourSeen) return
+    const frame = window.requestAnimationFrame(() => setTourOpen(true))
+    return () => window.cancelAnimationFrame(frame)
+  }, [tourSeen])
+
+  const closeTour = useCallback(() => {
+    setTourOpen(false)
+    setTourSeen(true)
+  }, [setTourSeen])
+  // Only a false → true change resets the tour's step, so a click while it is
+  // already open remounts it instead of setting the same state again.
+  const openTour = useCallback(() => {
+    setTourRun((n) => n + 1)
+    setTourOpen(true)
+  }, [])
 
   const dbc = useMemo<DbcDatabase | null>(() => {
     if (!dbcText) return null
@@ -133,7 +159,11 @@ export default function App() {
   useEffect(() => {
     if (!deviceOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDeviceOpen(false)
+      // preventDefault marks the key as taken, so an open tour leaves it here.
+      if (e.key === "Escape") {
+        e.preventDefault()
+        setDeviceOpen(false)
+      }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -518,7 +548,8 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest("input, textarea, select, button, [contenteditable='true']")) return
+      // The coachmark card is a dialog: Space / Ctrl+L typed there belong to it.
+      if (target?.closest("input, textarea, select, button, [contenteditable='true'], [data-slot='coachmark']")) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
         e.preventDefault()
         clear()
@@ -558,6 +589,8 @@ export default function App() {
   }, [setDbcText, setDbcFileName, showNotice])
   const handleDbcClear = useCallback(() => { setDbcText(""); setDbcFileName("") }, [setDbcText, setDbcFileName])
 
+  /** Every icon button in the header draws its glyph at this size (the base button's default is 16px). */
+  const headerIcon = "size-5"
   const panelClass = "flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4"
   const panelProps = { info: deviceInfo, running, busStatus, stats }
   const busOff = busStatus?.state === BUS_OFF
@@ -600,7 +633,7 @@ export default function App() {
                 <TooltipTrigger asChild>
                   <Button variant={paused ? "secondary" : "ghost"} size="icon-sm" onClick={() => togglePause(!paused)}
                     aria-label={paused ? "Resume view (Space)" : "Freeze view (Space)"}>
-                    {paused ? <CirclePlay /> : <CirclePause />}
+                    {paused ? <CirclePlay className={headerIcon} /> : <CirclePause className={headerIcon} />}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>{paused ? "Resume view — buffered frames appear now (Space)" : "Freeze view — frames are still recorded and counted (Space)"}</TooltipContent>
@@ -609,24 +642,23 @@ export default function App() {
             {!wide && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" onClick={handleOpenDevice} aria-label="Show device panel"><Activity /></Button>
+                  <Button variant="ghost" size="icon-sm" onClick={handleOpenDevice} aria-label="Show device panel"><Activity className={headerIcon} /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Device & Bus (statistics / TEC / REC)</TooltipContent>
               </Tooltip>
             )}
             <Tooltip>
               <TooltipTrigger asChild>
-                <a href="https://www.kernel.org/doc/html/latest/networking/can.html" target="_blank" rel="noreferrer"
-                  className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" aria-label="SocketCAN documentation">
-                  <CircleHelp />
-                </a>
+                <Button variant="ghost" size="icon-sm" onClick={openTour} aria-label="Show the guided tour">
+                  <Compass className={headerIcon} />
+                </Button>
               </TooltipTrigger>
-              <TooltipContent>SocketCAN / canutils reference</TooltipContent>
+              <TooltipContent>Guided tour — what each area of the page does</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" size="icon-sm" onClick={handleToggleTheme} aria-label="Toggle theme">
-                  {theme === "dark" ? <Sun /> : <Moon />}
+                  {theme === "dark" ? <Sun className={headerIcon} /> : <Moon className={headerIcon} />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>Toggle theme</TooltipContent>
@@ -750,6 +782,8 @@ export default function App() {
             )
           )}
         </main>
+
+        <CoachmarkTour key={tourRun} open={tourOpen} onClose={closeTour} wide={wide} />
       </div>
     </TooltipProvider>
   )

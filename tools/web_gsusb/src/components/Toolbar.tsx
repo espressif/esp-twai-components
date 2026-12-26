@@ -97,7 +97,7 @@ export function Toolbar({
   return (
     <div className="shrink-0 border-b bg-card">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1" data-coachmark="connect">
           <Button
             variant={connected ? "outline" : "default"}
             className="h-9"
@@ -141,7 +141,7 @@ export function Toolbar({
           </div>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" data-coachmark="bitrate">
           <Label htmlFor="arb-bitrate" className="text-xs text-muted-foreground">Arbitration</Label>
           <Select value={String(config.bitrate)} onValueChange={(v) => onConfigChange({ bitrate: Number(v) })} disabled={running}>
             <SelectTrigger id="arb-bitrate" className="h-8 w-32 font-mono text-xs" size="sm">
@@ -191,17 +191,19 @@ export function Toolbar({
               <span className="max-w-40 truncate">{deviceName}</span>
             </Badge>
           )}
-          {running ? (
-            <Button variant="outline" className="h-9" onClick={onStop} disabled={busy}>
-              <Square className="size-3.5 fill-current" />
-              Stop
-            </Button>
-          ) : (
-            <Button variant="default" className="h-9" onClick={onStart} disabled={!connected || busy}>
-              <Play className="size-3.5 fill-current" />
-              Start
-            </Button>
-          )}
+          <div className="flex items-center" data-coachmark="start">
+            {running ? (
+              <Button variant="outline" className="h-9" onClick={onStop} disabled={busy}>
+                <Square className="size-3.5 fill-current" />
+                Stop
+              </Button>
+            ) : (
+              <Button variant="default" className="h-9" onClick={onStart} disabled={!connected || busy}>
+                <Play className="size-3.5 fill-current" />
+                Start
+              </Button>
+            )}
+          </div>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
