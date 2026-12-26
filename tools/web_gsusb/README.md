@@ -54,6 +54,8 @@ You need:
 
 A few tips:
 
+- **The page walks you through it.** On a first visit a short tour points at the controls in the order a session uses them — connect, bus settings, start, filter, capture list, composer, device panel. It shows once and can be reopened from the compass button in the header. `→` / `←` step through it, `Esc` leaves.
+
 - A single node with nothing else on the bus cannot get an ACK, so it may not receive its own frames. Enable **Presume ACK** (under Advanced) for a one-node setup — the option is only available when the adapter advertises the Espressif `PRESUME_ACK` feature; older firmware ignores it.
 - If capture is incomplete, check the receive-overflow banner: the adapter is telling you its buffer filled up faster than the page could read it.
 - The capture list keeps the most recent 5,000 frames. Export if you need to keep a longer record.
@@ -76,7 +78,8 @@ A few tips:
 | `Ctrl` / `Cmd` + `L` | Clear the capture list |
 | `Enter` | Send the composed frame |
 | `Ctrl` / `Cmd` + `Enter` | Send a multi-frame sequence |
-| `Esc` | Close the open popover, or clear the quick filter |
+| `Esc` | Close the open popover, the tour, or clear the quick filter |
+| `→` / `←` | Next / previous step of the open tour |
 
 ## Privacy
 
