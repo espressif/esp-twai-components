@@ -40,7 +40,7 @@ const STATE_NAMES = ["Error active", "Error warning", "Error passive", "Bus-off"
 export function DevicePanel({ info, running, busStatus, stats, className = "hidden w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l bg-card p-4 lg:flex", onClose }: DevicePanelProps) {
   if (!info) {
     return (
-      <aside className={className}>
+      <aside className={className} data-coachmark="device">
         <PanelTitle onClose={onClose} />
         <p className="text-xs leading-relaxed text-muted-foreground">
           Connect a gs_usb-compatible USB-CAN adapter to see device details and bus state here.
@@ -59,7 +59,7 @@ export function DevicePanel({ info, running, busStatus, stats, className = "hidd
   const stateName = busStatus ? STATE_NAMES[busStatus.state] ?? `State ${busStatus.state}` : null
 
   return (
-    <aside className={className}>
+    <aside className={className} data-coachmark="device">
       <PanelTitle onClose={onClose} />
 
       <section className="space-y-2.5">
