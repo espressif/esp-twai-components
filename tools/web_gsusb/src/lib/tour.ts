@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import type { Side } from "./coachmark"
 
 /** One stop of the product tour: which element to point at, and what to say. */

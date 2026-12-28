@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { useEffect, useState } from "react"
 
 /** Match a CSS media query and keep in sync when the viewport changes. */

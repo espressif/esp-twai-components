@@ -28,6 +28,7 @@ export type Side = "top" | "bottom" | "left" | "right"
 
 export interface Placement {
   /** side of the anchor the card ended up on (may differ from the preferred one) */
+
   side: Side
   /**
    * The card sits on top of the anchor rather than beside it — the only place
@@ -72,12 +73,7 @@ function fits(side: Side, anchor: AnchorRect, card: Size, viewport: Size): boole
 }
 
 /** First preferred side that fits the whole card, else `null`. */
-function fittingSide(
-  anchor: AnchorRect,
-  card: Size,
-  viewport: Size,
-  preferred: readonly Side[],
-): Side | null {
+function fittingSide(anchor: AnchorRect, card: Size, viewport: Size, preferred: readonly Side[]): Side | null {
   return preferred.find((s) => fits(s, anchor, card, viewport)) ?? null
 }
 
@@ -136,12 +132,23 @@ export function placeCard(
     return {
       side: order[0],
       inside: true,
-      left: clamp(anchor.left + (anchor.width - card.width) / 2, VIEWPORT_PADDING, viewport.width - card.width - VIEWPORT_PADDING),
-      top: clamp(anchor.top + (anchor.height - card.height) / 2, VIEWPORT_PADDING, viewport.height - card.height - VIEWPORT_PADDING),
+      left: clamp(
+        anchor.left + (anchor.width - card.width) / 2,
+        VIEWPORT_PADDING,
+        viewport.width - card.width - VIEWPORT_PADDING,
+      ),
+      top: clamp(
+        anchor.top + (anchor.height - card.height) / 2,
+        VIEWPORT_PADDING,
+        viewport.height - card.height - VIEWPORT_PADDING,
+      ),
     }
   }
 
-  const roomiest = order.reduce((best, s) => (room(s, anchor, viewport) > room(best, anchor, viewport) ? s : best), order[0])
+  const roomiest = order.reduce(
+    (best, s) => (room(s, anchor, viewport) > room(best, anchor, viewport) ? s : best),
+    order[0],
+  )
   return sidePlacement(roomiest, anchor, card, viewport)
 }
 

@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { computeRange, ROW_HEIGHT } from "./useVirtualRows"
 
 const VIEWPORT = 30 * ROW_HEIGHT
@@ -93,7 +95,16 @@ describe("computeRange", () => {
   })
 
   it("sums several expansions", () => {
-    const r = computeRange(100, 0, VIEWPORT, new Map([[1, 100], [2, 50], [3, 25]]))
+    const r = computeRange(
+      100,
+      0,
+      VIEWPORT,
+      new Map([
+        [1, 100],
+        [2, 50],
+        [3, 25],
+      ]),
+    )
     expect(r.totalHeight).toBe(100 * ROW_HEIGHT + 175)
   })
 

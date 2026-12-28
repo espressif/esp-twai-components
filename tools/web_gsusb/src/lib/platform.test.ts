@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { afterEach, describe, expect, it, vi } from "vitest"
+
 import { detectOs, errorHint, setupKind, setupStartsExpanded, setupTitle, type OperatingSystem } from "./platform"
 
 describe("detectOs", () => {

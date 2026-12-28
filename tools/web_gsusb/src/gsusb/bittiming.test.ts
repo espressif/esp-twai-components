@@ -3,18 +3,32 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { bittimingConstFrom, calcBittiming, type BittimingConst } from "./bittiming"
 
 const bxCan: BittimingConst = {
-  tseg1Min: 1, tseg1Max: 16, tseg2Min: 1, tseg2Max: 8,
-  sjwMax: 4, brpMin: 1, brpMax: 1024, brpInc: 1,
+  tseg1Min: 1,
+  tseg1Max: 16,
+  tseg2Min: 1,
+  tseg2Max: 8,
+  sjwMax: 4,
+  brpMin: 1,
+  brpMax: 1024,
+  brpInc: 1,
 }
 const twai: BittimingConst = { ...bxCan, brpMax: 256 }
 /** candleLight's FD data-phase limits — far wider than a bxCAN's. */
 const candleFd: BittimingConst = {
-  tseg1Min: 1, tseg1Max: 255, tseg2Min: 1, tseg2Max: 128,
-  sjwMax: 128, brpMin: 1, brpMax: 1024, brpInc: 1,
+  tseg1Min: 1,
+  tseg1Max: 255,
+  tseg2Min: 1,
+  tseg2Max: 128,
+  sjwMax: 128,
+  brpMin: 1,
+  brpMax: 1024,
+  brpInc: 1,
 }
 
 /**
@@ -97,7 +111,7 @@ describe("calcBittiming", () => {
   })
 
   it("refuses a bitrate no prescaler can produce at all", () => {
-    expect(() => calcBittiming(8_000_000, 3_000_000_000, bxCan)).toThrow()
+    expect(() => calcBittiming(8_000_000, 3_000_000_000, bxCan)).toThrow(/too high/)
   })
 
   it("refuses a bitrate too slow for the prescaler range", () => {
@@ -107,8 +121,8 @@ describe("calcBittiming", () => {
   })
 
   it("refuses a non-positive bitrate", () => {
-    expect(() => calcBittiming(48_000_000, 0, bxCan)).toThrow()
-    expect(() => calcBittiming(48_000_000, -500_000, bxCan)).toThrow()
+    expect(() => calcBittiming(48_000_000, 0, bxCan)).toThrow(/must be positive/)
+    expect(() => calcBittiming(48_000_000, -500_000, bxCan)).toThrow(/must be positive/)
   })
 })
 

@@ -3,25 +3,25 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
-import { BIT_MODEL, frameTimeUs } from "./busLoad"
+
 import { describeFrame } from "@/gsusb/parse"
-import {
-  CAN_EFF_FLAG,
-  CAN_RTR_FLAG,
-  GS_CAN_FLAG_BRS,
-  GS_CAN_FLAG_FD,
-} from "@/gsusb/protocol"
+import { CAN_EFF_FLAG, CAN_RTR_FLAG, GS_CAN_FLAG_BRS, GS_CAN_FLAG_FD } from "@/gsusb/protocol"
+
+import { BIT_MODEL, frameTimeUs } from "./busLoad"
 
 /** Build a parsed frame the same way the driver does, so the tests exercise
  *  the real flag/data interpretation rather than a hand-made mock object. */
-function frame(opts: {
-  ext?: boolean
-  rtr?: boolean
-  fd?: boolean
-  brs?: boolean
-  bytes?: number
-} = {}) {
+function frame(
+  opts: {
+    ext?: boolean
+    rtr?: boolean
+    fd?: boolean
+    brs?: boolean
+    bytes?: number
+  } = {},
+) {
   const bytes = new Uint8Array(opts.bytes ?? 0).fill(0xa5)
   const flags = (opts.fd ? GS_CAN_FLAG_FD : 0) | (opts.brs ? GS_CAN_FLAG_BRS : 0)
   const canId = 0x123 | (opts.ext ? CAN_EFF_FLAG : 0) | (opts.rtr ? CAN_RTR_FLAG : 0)

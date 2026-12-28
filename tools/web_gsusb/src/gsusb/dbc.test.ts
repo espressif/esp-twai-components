@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { decodeSignals, findMessage, parseDbc } from "./dbc"
 import { CAN_EFF_FLAG } from "./protocol"
 
@@ -52,7 +54,13 @@ describe("parseDbc", () => {
     expect(dbc.messages).toHaveLength(5)
     expect(msg("EngineStatus").signals).toHaveLength(3)
     expect(signal("EngineSpeed", "EngineStatus")).toMatchObject({
-      startBit: 0, length: 16, byteOrder: 1, signed: false, factor: 0.25, offset: 0, unit: "rpm",
+      startBit: 0,
+      length: 16,
+      byteOrder: 1,
+      signed: false,
+      factor: 0.25,
+      offset: 0,
+      unit: "rpm",
     })
   })
 
@@ -90,7 +98,7 @@ describe("parseDbc", () => {
   })
 
   it("throws on a file with no messages", () => {
-    expect(() => parseDbc("VERSION \"x\"\n")).toThrow(/No BO_ messages/)
+    expect(() => parseDbc('VERSION "x"\n')).toThrow(/No BO_ messages/)
   })
 })
 

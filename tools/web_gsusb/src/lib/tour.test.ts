@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { bodySpans, stepLabel, tourSteps } from "./tour"
 
 /** Component sources as text; the glob is resolved at transform time, nothing is executed. */
@@ -59,7 +61,10 @@ describe("bodySpans", () => {
   })
 
   it("keeps an unterminated backtick as literal text", () => {
-    expect(bodySpans("press `Enter now")).toEqual([{ code: false, text: "press " }, { code: false, text: "Enter now" }])
+    expect(bodySpans("press `Enter now")).toEqual([
+      { code: false, text: "press " },
+      { code: false, text: "Enter now" },
+    ])
   })
 
   it("returns nothing for an empty body", () => {

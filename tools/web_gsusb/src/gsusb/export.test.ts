@@ -3,27 +3,36 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
+import type { FrameRow } from "@/hooks/useFrameStore"
+
 import { exportBlf, exportFilename, exportText } from "./export"
 import { describeFrame } from "./parse"
-import { CAN_EFF_FLAG, CAN_ERR_BUSOFF, CAN_ERR_FLAG, CAN_RTR_FLAG, GS_CAN_FLAG_BRS, GS_CAN_FLAG_FD, GS_CAN_FLAG_TX_FAILED } from "./protocol"
-import type { FrameRow } from "@/hooks/useFrameStore"
+import {
+  CAN_EFF_FLAG,
+  CAN_ERR_BUSOFF,
+  CAN_ERR_FLAG,
+  CAN_RTR_FLAG,
+  GS_CAN_FLAG_BRS,
+  GS_CAN_FLAG_FD,
+  GS_CAN_FLAG_TX_FAILED,
+} from "./protocol"
 
 const BASE = Date.UTC(2026, 0, 2, 3, 4, 5, 0)
 
-function row(
-  opts: {
-    at: number
-    canId?: number
-    dlc?: number
-    flags?: number
-    data?: number[]
-    isEcho?: boolean
-    txFailed?: boolean
-    channel?: number
-    messageName?: string
-  },
-): FrameRow {
+function row(opts: {
+  at: number
+  canId?: number
+  dlc?: number
+  flags?: number
+  data?: number[]
+  isEcho?: boolean
+  txFailed?: boolean
+  channel?: number
+  messageName?: string
+}): FrameRow {
   const flags = opts.flags ?? 0
   const data = new Uint8Array(opts.data ?? [])
   const parsed = describeFrame(opts.canId ?? 0x123, opts.dlc ?? data.length, flags, data)
@@ -45,9 +54,23 @@ const RX = row({ at: 0, data: [0xde, 0xad] })
 const TX = row({ at: 10, canId: 0x7ff, data: [1], isEcho: true })
 const EXT = row({ at: 20, canId: CAN_EFF_FLAG | 0x1f334455, data: [0xff] })
 const RTR = row({ at: 30, canId: CAN_RTR_FLAG | 0x123, dlc: 8 })
-const FD = row({ at: 40, canId: 0x321, dlc: 9, flags: GS_CAN_FLAG_FD | GS_CAN_FLAG_BRS, data: Array.from({ length: 12 }, (_, i) => i) })
+const FD = row({
+  at: 40,
+  canId: 0x321,
+  dlc: 9,
+  flags: GS_CAN_FLAG_FD | GS_CAN_FLAG_BRS,
+  data: Array.from({ length: 12 }, (_, i) => i),
+})
 const ERR = row({ at: 50, canId: CAN_ERR_FLAG | CAN_ERR_BUSOFF, dlc: 8, data: [0, 0, 0, 0, 0, 0, 0, 0] })
-const FAILED = row({ at: 60, canId: 0x55, dlc: 1, data: [0xaa], isEcho: true, flags: GS_CAN_FLAG_TX_FAILED, txFailed: true })
+const FAILED = row({
+  at: 60,
+  canId: 0x55,
+  dlc: 1,
+  data: [0xaa],
+  isEcho: true,
+  flags: GS_CAN_FLAG_TX_FAILED,
+  txFailed: true,
+})
 const ALL = [RX, TX, EXT, RTR, FD, ERR, FAILED]
 
 describe("exportFilename", () => {

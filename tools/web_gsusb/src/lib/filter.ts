@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * Capture filtering and triggering — pure logic, no React/DOM.
  * `FrameRow` is imported as a type only, so this module stays framework-free.
@@ -68,17 +69,23 @@ export const DEFAULT_TRIGGER: TriggerConfig = {
 /** True when any filter condition deviates from the pass-through default. */
 export function isFilterActive(f: CaptureFilter): boolean {
   return !!(
-    f.text || f.idMin || f.idMax || f.idMask ||
-    f.direction !== "all" || f.dlcMin > 0 || f.dlcMax < 15 || f.exclude
+    f.text ||
+    f.idMin ||
+    f.idMax ||
+    f.idMask ||
+    f.direction !== "all" ||
+    f.dlcMin > 0 ||
+    f.dlcMax < 15 ||
+    f.exclude
   )
 }
 
-/** Parse an ID: 0x-prefixed or bare hex (bare "10" is 0x10), decimal only for
- *  strings containing non-hex digits, e.g. "99". Returns NaN when empty. */
+/** Parse a CAN ID as hex (with optional `0x` prefix). Returns NaN when empty or invalid. */
 export function parseId(text: string): number {
   const t = text.trim()
   if (!t) return NaN
-  return /^0x/i.test(t) ? parseInt(t, 16) : /^[0-9a-f]+$/i.test(t) ? parseInt(t, 16) : parseInt(t, 10)
+  const hex = t.replace(/^0x/i, "")
+  return hex && /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : NaN
 }
 
 function canonHex(text: string): string {

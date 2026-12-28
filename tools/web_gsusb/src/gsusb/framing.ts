@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * gs_host_frame bulk-stream framing — pure logic, no WebUSB, no DOM.
  *
@@ -152,8 +153,8 @@ export class FrameReassembler {
           }
           this.carrySize = frameSizeFor(this.carry[10], this.hwTimestamp)
         }
-        if (this.carryLen < GS_HOST_FRAME_HEADER_SIZE ||
-            (this.carrySize !== 0 && this.carryLen < this.carrySize)) continue
+        if (this.carryLen < GS_HOST_FRAME_HEADER_SIZE || (this.carrySize !== 0 && this.carryLen < this.carrySize))
+          continue
         sink(decode(this.carry, 0, this.hwTimestamp))
         this.carryLen = 0
         this.carrySize = 0
