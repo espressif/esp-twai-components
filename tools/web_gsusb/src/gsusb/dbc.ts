@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * Minimal DBC (Vector CAN database) reader + signal decoder.
  *
@@ -109,7 +110,11 @@ export function parseDbc(text: string): DbcDatabase {
         while ((vm = re.exec(rest)) !== null) {
           pairs.push({ value: Number(vm[1]), text: vm[2].replace(/\\"/g, '"') })
         }
-        if (pairs.length) valTable.set(`${id}:${m[2]}`, pairs.sort((a, b) => a.value - b.value))
+        if (pairs.length)
+          valTable.set(
+            `${id}:${m[2]}`,
+            pairs.sort((a, b) => a.value - b.value),
+          )
       }
     } else if (t.startsWith("CM_ BO_ ")) {
       const m = t.match(/^CM_\s+BO_\s+(\d+)\s+"(.*)"\s*;/)
@@ -241,7 +246,8 @@ export function decodeSignals(msg: DbcMessageDef, data: Uint8Array): DecodedSign
 
   const out: DecodedSignal[] = []
   for (const def of msg.signals) {
-    if (def.multiplexerValue !== undefined && (muxValue === undefined || Number(muxValue) !== def.multiplexerValue)) continue
+    if (def.multiplexerValue !== undefined && (muxValue === undefined || Number(muxValue) !== def.multiplexerValue))
+      continue
     const rawBig = extractRaw(data, def)
     const rawNum = Number(rawBig)
     const physical = rawNum * def.factor + def.offset

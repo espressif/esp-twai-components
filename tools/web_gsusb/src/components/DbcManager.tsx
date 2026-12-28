@@ -3,10 +3,12 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useRef } from "react"
+
 import { FileCode2, Upload, X } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { useRef } from "react"
+
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { parseDbc, type DbcDatabase } from "@/gsusb/dbc"
 
@@ -52,14 +54,20 @@ export function DbcManager({ dbc, fileName, onLoad, onClear, onError }: DbcManag
               <FileCode2 className="size-3" />
               <span className="max-w-40 truncate">{fileName || "DBC"}</span>
               <span className="text-muted-foreground">· {dbc.messages.length} msgs</span>
-              <button type="button" onClick={onClear} className="ml-0.5 rounded hover:bg-accent" aria-label="Unload DBC">
+              <button
+                type="button"
+                onClick={onClear}
+                className="ml-0.5 rounded hover:bg-accent"
+                aria-label="Unload DBC"
+              >
                 <X className="size-3" />
               </button>
             </Badge>
           </TooltipTrigger>
           <TooltipContent>
-            {dbc.name ? `${dbc.name} · ` : ""}{dbc.messages.length} messages,{" "}
-            {dbc.messages.reduce((n, m) => n + m.signals.length, 0)} signals. Click × to unload.
+            {dbc.name ? `${dbc.name} · ` : ""}
+            {dbc.messages.length} messages, {dbc.messages.reduce((n, m) => n + m.signals.length, 0)} signals. Click × to
+            unload.
           </TooltipContent>
         </Tooltip>
       ) : (

@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import type { ParsedFrame } from "@/gsusb/parse"
 
 /**
@@ -42,9 +43,8 @@ export function frameTimeUs(p: ParsedFrame, arbBps: number, dataBps: number): nu
   const m = BIT_MODEL
   if (!p.isFd) {
     // Counting both 11- and 29-bit IDs as 47 under-reported extended traffic.
-    const overhead = m.classicOverheadBits
-      + (p.isExtended ? m.extendedIdExtraBits : 0)
-      + (dataLen > 0 ? m.classicDataStuffingBits : 0)
+    const overhead =
+      m.classicOverheadBits + (p.isExtended ? m.extendedIdExtraBits : 0) + (dataLen > 0 ? m.classicDataStuffingBits : 0)
     return ((overhead + dataLen * m.bitsPerDataByte) / arbBps) * 1e6
   }
   const headerBits = m.fdHeaderBits + (p.isExtended ? m.fdExtendedIdExtraBits : 0)

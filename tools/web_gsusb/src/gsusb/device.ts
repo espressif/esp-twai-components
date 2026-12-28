@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * WebUSB driver for gs_usb (candleLight) compatible USB-CAN adapters.
  *
@@ -12,6 +13,8 @@
  *   [SET_DATA_BITTIMING] -> MODE START/RESET -> bulk IN/OUT gs_host_frame
  */
 
+import { bittimingConstFrom, calcBittiming, type Bittiming } from "./bittiming"
+import { FrameReassembler, maxFrameSize, type WireFrame } from "./framing"
 import {
   ECHO_ID_RX,
   GS_CAN_FLAG_TX_FAILED,
@@ -30,8 +33,6 @@ import {
   GS_HOST_FRAME_FD_SIZE,
   GS_HOST_FRAME_HEADER_SIZE,
 } from "./protocol"
-import { FrameReassembler, maxFrameSize, type WireFrame } from "./framing"
-import { bittimingConstFrom, calcBittiming, type Bittiming } from "./bittiming"
 
 /**
  * Outstanding bulk IN transfers per read pipeline. The kernel driver keeps 30
@@ -303,11 +304,13 @@ export class GsUsbDevice {
     this.swVersion = swVersion
     this.hwVersion = hwVersion
     const itf = usbDevice.configuration?.interfaces.find((i) =>
-      i.alternates.some((a) => a.endpoints.some((e) => e.direction === "in") && a.endpoints.some((e) => e.direction === "out")),
+      i.alternates.some(
+        (a) => a.endpoints.some((e) => e.direction === "in") && a.endpoints.some((e) => e.direction === "out"),
+      ),
     )
     if (!itf) throw new Error("No gs_usb interface with bulk IN/OUT endpoints found on this device")
-    const alt = itf.alternates.find((a) =>
-      a.endpoints.some((e) => e.direction === "in") && a.endpoints.some((e) => e.direction === "out"),
+    const alt = itf.alternates.find(
+      (a) => a.endpoints.some((e) => e.direction === "in") && a.endpoints.some((e) => e.direction === "out"),
     )!
     const endpointIn = alt.endpoints.find((e) => e.direction === "in" && e.type === "bulk")
     const endpointOut = alt.endpoints.find((e) => e.direction === "out" && e.type === "bulk")
@@ -370,9 +373,10 @@ export class GsUsbDevice {
    * recovers the real ids so the Linux fix steps can fill in the udev rule
    * even when the custom VID/PID fields are empty or name a different adapter.
    */
-  static async grantedIdsIfUnambiguous(
-    custom?: { vendorId: number; productId: number },
-  ): Promise<{ vendorId: number; productId: number } | null> {
+  static async grantedIdsIfUnambiguous(custom?: {
+    vendorId: number
+    productId: number
+  }): Promise<{ vendorId: number; productId: number } | null> {
     if (!this.isSupported()) return null
     try {
       const pairs = this.filterPairs(custom)
@@ -599,8 +603,7 @@ export class GsUsbDevice {
     // Only ask for hardware timestamps when the adapter advertises support;
     // sending an unsupported MODE flag can be rejected or silently ignored,
     // in which case the read loop would mis-frame every received packet.
-    const hwTimestamp = opts.hwTimestamp !== false &&
-      (this.btConst.feature & GS_CAN_FEATURE_HW_TIMESTAMP) !== 0
+    const hwTimestamp = opts.hwTimestamp !== false && (this.btConst.feature & GS_CAN_FEATURE_HW_TIMESTAMP) !== 0
     let flags = 0
     if (fd) flags |= GS_CAN_MODE_FD
     if (opts.listenOnly) flags |= GS_CAN_MODE_LISTEN_ONLY
@@ -691,7 +694,9 @@ export class GsUsbDevice {
     const frameFd = opts.fd && channelFd
     const maxPayload = frameFd ? 64 : 8
     if (data.length > maxPayload) {
-      throw new Error(`Payload of ${data.length} bytes exceeds the ${frameFd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`)
+      throw new Error(
+        `Payload of ${data.length} bytes exceeds the ${frameFd ? "CAN FD" : "classic CAN"} limit of ${maxPayload} bytes`,
+      )
     }
     // A lost echo means the window no longer describes the hardware's state:
     // refuse instead of queueing behind a frame that may never leave.
@@ -1183,7 +1188,8 @@ export class GsUsbDevice {
       { requestType: "vendor", recipient: "interface", request: breq, value, index: this.interfaceNumber },
       length,
     )
-    if (result.status !== "ok" || !result.data) throw new Error(`Control request ${breqName(breq)} failed (status=${result.status})`)
+    if (result.status !== "ok" || !result.data)
+      throw new Error(`Control request ${breqName(breq)} failed (status=${result.status})`)
     return result.data
   }
 
@@ -1199,9 +1205,7 @@ export class GsUsbDevice {
     if (result.status !== "ok" || result.bytesWritten !== data.length) {
       throw new Error(
         `The adapter rejected ${breqName(breq)} (status=${result.status})` +
-          (breq === GS_USB_BREQ.MODE
-            ? " — the channel could not be started/stopped with these settings"
-            : ""),
+          (breq === GS_USB_BREQ.MODE ? " — the channel could not be started/stopped with these settings" : ""),
       )
     }
   }

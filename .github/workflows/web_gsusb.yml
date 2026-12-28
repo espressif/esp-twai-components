@@ -49,6 +49,15 @@ jobs:
       - name: Typecheck
         run: npm --prefix tools/web_gsusb run typecheck
 
+      # oxlint and oxfmt are the front end's own gates: the repo's pre-commit
+      # runs Python tooling only, and tsc says nothing about class order,
+      # import order or the React/DOM pitfalls oxlint's rules cover.
+      - name: Lint
+        run: npm --prefix tools/web_gsusb run lint
+
+      - name: Format check
+        run: npm --prefix tools/web_gsusb run fmt:check
+
       - name: Test
         run: npm --prefix tools/web_gsusb test
 

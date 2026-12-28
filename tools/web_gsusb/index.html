@@ -3,15 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
-    <meta name="theme-color" content="#181715" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <!-- Set before first paint by the bootstrap below, then by lib/theme.ts. -->
+    <meta name="theme-color" content="#f5f4f2" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>WebGS-USB · gs_usb CAN / CAN FD Analyzer</title>
-    <meta name="description" content="Browser-based gs_usb (candleLight) host for capturing and sending CAN / CAN FD frames over WebUSB." />
+    <meta
+      name="description"
+      content="Browser-based gs_usb (candleLight) host for capturing and sending CAN / CAN FD frames over WebUSB."
+    />
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Apply the stored theme before first paint; a React effect would flash.
+      // The key is injected by vite.config.ts from lib/storageKeys.ts; the hexes
+      // are the resolved --background, as in lib/theme.ts, which redoes this
+      // after mount and on every later change.
+      var pref = "system"
+      try {
+        pref = JSON.parse(localStorage.getItem("__THEME_STORAGE_KEY__"))
+      } catch (e) {
+        /* storage blocked or malformed: fall back to the system preference */
+      }
+      var dark = pref === "dark" || (pref !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
+      document.documentElement.classList.toggle("dark", dark)
+      var meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.content = dark ? "#0f0e0c" : "#f5f4f2"
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

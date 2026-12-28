@@ -3,8 +3,12 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
 import { GsUsbDevice, guideForError, parseUsbId } from "./device"
+import type { GsFrameEvent } from "./device"
+import { frameSizeFor } from "./framing"
 import {
   ECHO_ID_RX,
   GS_CAN_FEATURE_FD,
@@ -15,8 +19,6 @@ import {
   GS_CAN_MODE_HW_TIMESTAMP,
   GS_USB_BREQ,
 } from "./protocol"
-import { frameSizeFor } from "./framing"
-import type { GsFrameEvent } from "./device"
 
 /**
  * A USBDevice stand-in that records every control transfer and lets a test
@@ -133,7 +135,9 @@ function u32(...values: number[]): Uint8Array {
   return b
 }
 
-function frameBytes(opts: { echoId?: number; canId?: number; dlc?: number; flags?: number; data?: number[]; ts?: number } = {}): Uint8Array {
+function frameBytes(
+  opts: { echoId?: number; canId?: number; dlc?: number; flags?: number; data?: number[]; ts?: number } = {},
+): Uint8Array {
   const flags = opts.flags ?? 0
   const b = new Uint8Array(frameSizeFor(flags, opts.ts !== undefined))
   const v = new DataView(b.buffer)
@@ -167,11 +171,10 @@ function classicFake(): FakeUsbDevice {
     v.setUint32(8, 1, true)
     return new DataView(b.buffer)
   }
-  fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () => new DataView(u32(
-    GS_CAN_FEATURE_HW_TIMESTAMP | GS_CAN_FEATURE_GET_STATE,
-    48_000_000,
-    1, 16, 1, 8, 4, 1, 1024, 1,
-  ).buffer)
+  fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () =>
+    new DataView(
+      u32(GS_CAN_FEATURE_HW_TIMESTAMP | GS_CAN_FEATURE_GET_STATE, 48_000_000, 1, 16, 1, 8, 4, 1, 1024, 1).buffer,
+    )
   fake.controlIn[GS_USB_BREQ.TIMESTAMP] = () => new DataView(u32(1_000_000).buffer)
   fake.controlIn[GS_USB_BREQ.GET_STATE] = () => new DataView(u32(0, 0, 0).buffer)
   return fake
@@ -245,7 +248,7 @@ describe("parseUsbId", () => {
 
   it("rejects anything else", () => {
     for (const bad of ["", "12345", "zz", "0x", "-1", "1.5"]) {
-      expect(parseUsbId(bad), bad).toBeUndefined()
+      expect(parseUsbId(bad), `usb id "${bad}"`).toBeUndefined()
     }
   })
 
@@ -279,8 +282,10 @@ describe("grantedIdsIfUnambiguous", () => {
 
   it("matches a custom pair and returns null without WebUSB", async () => {
     stubGranted([{ vendorId: 0x303a, productId: 0x4020 }])
-    await expect(GsUsbDevice.grantedIdsIfUnambiguous({ vendorId: 0x303a, productId: 0x4020 }))
-      .resolves.toEqual({ vendorId: 0x303a, productId: 0x4020 })
+    await expect(GsUsbDevice.grantedIdsIfUnambiguous({ vendorId: 0x303a, productId: 0x4020 })).resolves.toEqual({
+      vendorId: 0x303a,
+      productId: 0x4020,
+    })
     vi.unstubAllGlobals()
     await expect(GsUsbDevice.grantedIdsIfUnambiguous()).resolves.toBeNull()
   })
@@ -314,9 +319,8 @@ describe("handshake", () => {
 
   it("falls back to the classic constants when BT_CONST_EXT is refused", async () => {
     const fake = classicFake()
-    fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () => new DataView(u32(
-      GS_CAN_FEATURE_FD | GS_CAN_FEATURE_HW_TIMESTAMP, 48_000_000, 1, 16, 1, 8, 4, 1, 1024, 1,
-    ).buffer)
+    fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () =>
+      new DataView(u32(GS_CAN_FEATURE_FD | GS_CAN_FEATURE_HW_TIMESTAMP, 48_000_000, 1, 16, 1, 8, 4, 1, 1024, 1).buffer)
     // No GET_BT_CONST_EXT handler: the fake stalls it.
     const dev = await connected(fake)
     expect(dev.btConst.dbtConst).toBeNull()
@@ -346,9 +350,8 @@ describe("start", () => {
 
   it("omits the hardware-timestamp flag on a device without the feature", async () => {
     const fake = classicFake()
-    fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () => new DataView(u32(
-      GS_CAN_FEATURE_GET_STATE, 48_000_000, 1, 16, 1, 8, 4, 1, 1024, 1,
-    ).buffer)
+    fake.controlIn[GS_USB_BREQ.GET_BT_CONST] = () =>
+      new DataView(u32(GS_CAN_FEATURE_GET_STATE, 48_000_000, 1, 16, 1, 8, 4, 1, 1024, 1).buffer)
     delete fake.controlIn[GS_USB_BREQ.TIMESTAMP]
     const dev = await connected(fake)
     await dev.start({ bitrate: 500_000, fd: false, hwTimestamp: true })
@@ -823,7 +826,9 @@ describe("send", () => {
     await vi.advanceTimersByTimeAsync(2100)
     expect(burst.stats.lost).toBe(1)
     expect(dev.txBlocked).toBe(true)
-    await expect(dev.send(0x123, new Uint8Array([1]), { fd: false, brs: false, dlc: 1 })).rejects.toThrow(/never echoed/)
+    await expect(dev.send(0x123, new Uint8Array([1]), { fd: false, brs: false, dlc: 1 })).rejects.toThrow(
+      /never echoed/,
+    )
     burst.close()
     await dev.disconnect()
   })

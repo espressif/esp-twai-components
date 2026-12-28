@@ -9,10 +9,12 @@
  * a DOM. A tour library would have brought its own stylesheet and colours,
  * which is exactly what the bench-instrument palette cannot absorb.
  */
+
 import * as React from "react"
 import { createPortal } from "react-dom"
-import { cn } from "@/lib/utils"
+
 import { placeCard, sidePreference, type AnchorRect, type Side } from "@/lib/coachmark"
+import { cn } from "@/lib/utils"
 
 function toRect(r: DOMRect): AnchorRect {
   return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
@@ -88,7 +90,15 @@ const ARROW_BORDER: Record<Side, string> = {
  * and whatever opens from it comes up over the card, not under it: the layer
  * sits below every popup.
  */
-export function Coachmark({ anchor, side = "bottom", open, labelledBy, describedBy, className, children }: CoachmarkProps) {
+export function Coachmark({
+  anchor,
+  side = "bottom",
+  open,
+  labelledBy,
+  describedBy,
+  className,
+  children,
+}: CoachmarkProps) {
   const rect = useAnchorRect(anchor, open)
   const cardRef = React.useRef<HTMLDivElement>(null)
   const [cardSize, setCardSize] = React.useState<{ width: number; height: number } | null>(null)
@@ -138,12 +148,22 @@ export function Coachmark({ anchor, side = "bottom", open, labelledBy, described
     const span = vertical ? cardSize.width : cardSize.height
     return {
       side: placement.side,
-      left: vertical ? Math.min(Math.max(along, 16), Math.max(span - 16, 16)) : placement.side === "left" ? cardSize.width : 0,
-      top: vertical ? (placement.side === "bottom" ? 0 : cardSize.height) : Math.min(Math.max(along, 16), Math.max(span - 16, 16)),
+      left: vertical
+        ? Math.min(Math.max(along, 16), Math.max(span - 16, 16))
+        : placement.side === "left"
+          ? cardSize.width
+          : 0,
+      top: vertical
+        ? placement.side === "bottom"
+          ? 0
+          : cardSize.height
+        : Math.min(Math.max(along, 16), Math.max(span - 16, 16)),
     }
   })()
 
-  const scrim = "pointer-events-none absolute bg-black/45 dark:bg-black/60"
+  // The veil reads as dimming over a light canvas and needs more weight over a
+  // dark one; the --scrim token carries both strengths, so no dark: variant.
+  const scrim = "pointer-events-none absolute bg-scrim"
 
   return createPortal(
     // Above the page (the capture list's sticky header is z-10) and below
@@ -154,8 +174,16 @@ export function Coachmark({ anchor, side = "bottom", open, labelledBy, described
         <>
           <div className={scrim} style={{ top: 0, left: 0, right: 0, height: Math.max(0, rect.top) }} aria-hidden />
           <div className={scrim} style={{ top: rect.bottom, left: 0, right: 0, bottom: 0 }} aria-hidden />
-          <div className={scrim} style={{ top: rect.top, left: 0, width: Math.max(0, rect.left), height: rect.height }} aria-hidden />
-          <div className={scrim} style={{ top: rect.top, left: rect.right, right: 0, height: rect.height }} aria-hidden />
+          <div
+            className={scrim}
+            style={{ top: rect.top, left: 0, width: Math.max(0, rect.left), height: rect.height }}
+            aria-hidden
+          />
+          <div
+            className={scrim}
+            style={{ top: rect.top, left: rect.right, right: 0, height: rect.height }}
+            aria-hidden
+          />
           {/* Highlight ring: the same ring token focus-visible uses, so the tour
               reads as part of the instrument rather than as another product. */}
           <div
@@ -175,7 +203,7 @@ export function Coachmark({ anchor, side = "bottom", open, labelledBy, described
         tabIndex={-1}
         className={cn(
           "pointer-events-auto absolute w-[min(22rem,calc(100vw-1.5rem))] rounded-lg border bg-popover p-4 text-popover-foreground shadow-lg outline-none",
-          "animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none",
+          "animate-in duration-150 fade-in-0 zoom-in-95 motion-reduce:animate-none",
           // Glides after the anchor between steps, in step with the ring.
           "transition-[left,top] motion-reduce:transition-none",
           className,
@@ -185,9 +213,7 @@ export function Coachmark({ anchor, side = "bottom", open, labelledBy, described
         // measured in the first place. Opacity (not visibility) is what hides
         // it: a visibility: hidden element cannot take focus, and this one
         // takes focus on the very commit that positions it.
-        style={placement
-          ? { top: placement.top, left: placement.left, opacity: 1 }
-          : { top: 0, left: 0, opacity: 0 }}
+        style={placement ? { top: placement.top, left: placement.left, opacity: 1 } : { top: 0, left: 0, opacity: 0 }}
       >
         {arrow && (
           <span

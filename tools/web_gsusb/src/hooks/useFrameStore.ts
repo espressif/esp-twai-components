@@ -3,14 +3,16 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { useCallback, useEffect, useRef, useState } from "react"
+
+import type { ChannelConfig } from "@/components/Toolbar"
+import { findMessage, decodeSignals, type DbcDatabase } from "@/gsusb/dbc"
 import type { GsFrameEvent } from "@/gsusb/device"
 import { describeFrame, isEcho, type ParsedFrame } from "@/gsusb/parse"
-import { findMessage, decodeSignals, type DbcDatabase } from "@/gsusb/dbc"
+import { frameTimeUs } from "@/lib/busLoad"
 import type { TriggerConfig } from "@/lib/filter"
 import { matchesTrigger, DEFAULT_TRIGGER } from "@/lib/filter"
-import { frameTimeUs } from "@/lib/busLoad"
-import type { ChannelConfig } from "@/components/Toolbar"
 import { sameStats } from "@/lib/stats"
 
 export interface DecodedSignalView {
@@ -111,10 +113,19 @@ export const MAX_TRACKED_IDS = 2048
 /** Top IDs is a slow-changing view; re-sorting it per frame is wasted work. */
 const BY_ID_INTERVAL_MS = 500
 const EMPTY_STATS: Stats = {
-  rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0, total: 0, dropped: 0,
-  frameRate: 0, busLoad: 0, errorRate: 0, byId: [], idsCapped: false,
+  rx: 0,
+  tx: 0,
+  txFailed: 0,
+  errors: 0,
+  overflows: 0,
+  total: 0,
+  dropped: 0,
+  frameRate: 0,
+  busLoad: 0,
+  errorRate: 0,
+  byId: [],
+  idsCapped: false,
 }
-
 
 /**
  * Buffer incoming frames and flush on an animation frame so a busy bus never
@@ -196,11 +207,18 @@ export function useFrameStore(options?: FrameStoreOptions) {
       const c = counts.current
       const total = c.rx + c.tx
       const next: Stats = {
-        rx: c.rx, tx: c.tx, txFailed: c.txFailed, errors: c.errors, overflows: c.overflows, total,
+        rx: c.rx,
+        tx: c.tx,
+        txFailed: c.txFailed,
+        errors: c.errors,
+        overflows: c.overflows,
+        total,
         dropped: dropped.current,
-        frameRate, busLoad: Math.min(100, busLoad),
+        frameRate,
+        busLoad: Math.min(100, busLoad),
         errorRate: total ? (c.errors / total) * 100 : 0,
-        byId: byIdCache.current, idsCapped: idsCapped.current,
+        byId: byIdCache.current,
+        idsCapped: idsCapped.current,
         anchorWallTime: firstWall.current,
         anchorHwTimestampUs: firstHwTs.current,
       }
@@ -295,8 +313,12 @@ export function useFrameStore(options?: FrameStoreOptions) {
           const decoded = decodeSignals(msg, event.data)
           messageName = msg.name
           decodedSignals = decoded.map((d) => ({
-            name: d.name, display: d.display, unit: d.unit,
-            physical: d.physical, raw: d.raw, enumText: d.enumText,
+            name: d.name,
+            display: d.display,
+            unit: d.unit,
+            physical: d.physical,
+            raw: d.raw,
+            enumText: d.enumText,
           }))
           dbcText = `${msg.name} ${decoded.map((d) => d.name).join(" ")}`
         }
@@ -308,7 +330,10 @@ export function useFrameStore(options?: FrameStoreOptions) {
         channel: event.channel,
         isEcho: isEcho(event.echoId),
         txFailed: isEcho(event.echoId) && parsed.txFailed,
-        parsed, messageName, decodedSignals, dbcText,
+        parsed,
+        messageName,
+        decodedSignals,
+        dbcText,
       }
 
       // Counters describe the real bus: computed for every frame, before any
@@ -363,11 +388,7 @@ export function useFrameStore(options?: FrameStoreOptions) {
         } else {
           preRing.current.push(row)
           if (preRing.current.length > trg.preTrigger) preRing.current.shift()
-          publishTrigger(
-            "waiting",
-            trg.mode === "count" ? triggerHits.current : hit ? 1 : 0,
-            preRing.current.length,
-          )
+          publishTrigger("waiting", trg.mode === "count" ? triggerHits.current : hit ? 1 : 0, preRing.current.length)
         }
         scheduleFlush()
         updateDerived()
@@ -386,36 +407,39 @@ export function useFrameStore(options?: FrameStoreOptions) {
    * capture stays anchored at channel start; pass false when the connection is
    * reset so a later device cannot inherit the previous anchor.
    */
-  const clear = useCallback((keepChannelAnchor = true) => {
-    pending.current = []
-    frozen.current = []
-    preRing.current = []
-    counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0 }
-    rowCount.current = 0
-    dropped.current = 0
-    idCounts.current.clear()
-    byIdCache.current = []
-    byIdAt.current = 0
-    byIdDirty.current = false
-    idsCapped.current = false
-    firstWall.current = keepChannelAnchor ? channelAnchorWall.current : undefined
-    firstHwTs.current = keepChannelAnchor ? channelAnchorHw.current : undefined
-    if (!keepChannelAnchor) {
-      channelAnchorWall.current = undefined
-      channelAnchorHw.current = undefined
-    }
-    samples.current = []
-    triggerFired.current = false
-    triggerHits.current = 0
-    publishTrigger(triggerRef.current.enabled ? "waiting" : "off", 0, 0)
-    if (rafId.current) cancelAnimationFrame(rafId.current)
-    if (derivedRaf.current) cancelAnimationFrame(derivedRaf.current)
-    rafId.current = 0
-    derivedRaf.current = 0
-    setRows([])
-    lastStats.current = EMPTY_STATS
-    setStats(EMPTY_STATS)
-  }, [publishTrigger])
+  const clear = useCallback(
+    (keepChannelAnchor = true) => {
+      pending.current = []
+      frozen.current = []
+      preRing.current = []
+      counts.current = { rx: 0, tx: 0, txFailed: 0, errors: 0, overflows: 0 }
+      rowCount.current = 0
+      dropped.current = 0
+      idCounts.current.clear()
+      byIdCache.current = []
+      byIdAt.current = 0
+      byIdDirty.current = false
+      idsCapped.current = false
+      firstWall.current = keepChannelAnchor ? channelAnchorWall.current : undefined
+      firstHwTs.current = keepChannelAnchor ? channelAnchorHw.current : undefined
+      if (!keepChannelAnchor) {
+        channelAnchorWall.current = undefined
+        channelAnchorHw.current = undefined
+      }
+      samples.current = []
+      triggerFired.current = false
+      triggerHits.current = 0
+      publishTrigger(triggerRef.current.enabled ? "waiting" : "off", 0, 0)
+      if (rafId.current) cancelAnimationFrame(rafId.current)
+      if (derivedRaf.current) cancelAnimationFrame(derivedRaf.current)
+      rafId.current = 0
+      derivedRaf.current = 0
+      setRows([])
+      lastStats.current = EMPTY_STATS
+      setStats(EMPTY_STATS)
+    },
+    [publishTrigger],
+  )
 
   /**
    * Anchor the relative time axis at the moment the channel started, when the
@@ -423,13 +447,16 @@ export function useFrameStore(options?: FrameStoreOptions) {
    * frame sent long after start always displays as ~0.0. Remember the anchor
    * even for a restart with an uncleared capture so clear() can restore it.
    */
-  const seedAnchor = useCallback((hwUs?: number, wallMs?: number) => {
-    if (hwUs !== undefined) channelAnchorHw.current = hwUs
-    if (wallMs !== undefined) channelAnchorWall.current = wallMs
-    if (firstHwTs.current === undefined && hwUs !== undefined) firstHwTs.current = hwUs
-    if (firstWall.current === undefined && wallMs !== undefined) firstWall.current = wallMs
-    updateDerived()
-  }, [updateDerived])
+  const seedAnchor = useCallback(
+    (hwUs?: number, wallMs?: number) => {
+      if (hwUs !== undefined) channelAnchorHw.current = hwUs
+      if (wallMs !== undefined) channelAnchorWall.current = wallMs
+      if (firstHwTs.current === undefined && hwUs !== undefined) firstHwTs.current = hwUs
+      if (firstWall.current === undefined && wallMs !== undefined) firstWall.current = wallMs
+      updateDerived()
+    },
+    [updateDerived],
+  )
 
   /** Re-arm a fired (or waiting) trigger. */
   const armTrigger = useCallback(() => {

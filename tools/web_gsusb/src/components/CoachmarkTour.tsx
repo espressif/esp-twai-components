@@ -3,8 +3,10 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+
 import { ArrowLeft, ArrowRight, X } from "lucide-react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+
 import { Button } from "@/components/ui/button"
 import { Coachmark } from "@/components/ui/coachmark"
 import { bodySpans, stepLabel, tourSteps } from "@/lib/tour"
@@ -125,25 +127,42 @@ export function CoachmarkTour({ open, onClose, wide }: CoachmarkTourProps) {
   return (
     <Coachmark anchor={anchor} side={step.side} open labelledBy={TITLE_ID} describedBy={BODY_ID}>
       <div className="flex items-start gap-2">
-        <p id={TITLE_ID} className="flex-1 text-sm font-semibold tracking-tight">{step.title}</p>
-        <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">{stepLabel(at, steps.length)}</span>
-        <Button variant="ghost" size="icon-sm" className="-mt-1 -mr-1.5 size-6 shrink-0" onClick={onClose} aria-label="Close the tour">
+        <p id={TITLE_ID} className="flex-1 text-sm font-semibold tracking-tight">
+          {step.title}
+        </p>
+        <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+          {stepLabel(at, steps.length)}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="-mt-1 -mr-1.5 size-6 shrink-0"
+          onClick={onClose}
+          aria-label="Close the tour"
+        >
           <X className="size-3.5" />
         </Button>
       </div>
 
       <p id={BODY_ID} className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         {bodySpans(step.body).map((s, i) =>
-          s.code
-            ? <code key={i} className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">{s.text}</code>
-            : <span key={i}>{s.text}</span>,
+          s.code ? (
+            <code key={i} className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+              {s.text}
+            </code>
+          ) : (
+            <span key={i}>{s.text}</span>
+          ),
         )}
       </p>
 
       <div className="mt-3 flex items-center gap-1.5">
         <div className="flex items-center gap-1" aria-hidden>
           {steps.map((s, i) => (
-            <span key={s.id} className={`h-1 rounded-full transition-all ${i === at ? "w-4 bg-primary" : "w-1 bg-border"}`} />
+            <span
+              key={s.id}
+              className={`h-1 rounded-full transition-all ${i === at ? "w-4 bg-primary" : "w-1 bg-border"}`}
+            />
           ))}
         </div>
         <div className="ml-auto flex items-center gap-1.5">

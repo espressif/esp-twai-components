@@ -3,29 +3,40 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+import { Usb, TriangleAlert, X, CirclePause, CirclePlay, Activity, FileCode2, Compass } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Usb, TriangleAlert, X, Sun, Moon, CirclePause, CirclePlay, Activity, FileCode2, Compass } from "lucide-react"
-import { GsUsbDevice, parseUsbId } from "@/gsusb/device"
-import { BUS_OFF, ChannelBusState, type BusStatus } from "@/gsusb/busState"
-import { GS_CAN_FEATURE_GET_STATE } from "@/gsusb/protocol"
-import { parseCanutils, requestToIdAndData } from "@/gsusb/parse"
-import { parseDbc, type DbcDatabase } from "@/gsusb/dbc"
-import { useFrameStore } from "@/hooks/useFrameStore"
-import { usePersistentState } from "@/hooks/usePersistentState"
-import { useMediaQuery } from "@/hooks/useMediaQuery"
-import { Toolbar, type ChannelConfig } from "@/components/Toolbar"
-import { FrameTable, DEFAULT_WIDTHS, type ColumnWidths } from "@/components/FrameTable"
-import { FilterBar } from "@/components/FilterBar"
-import { SendBar, type SendResult, type SendProgress, type SendHistoryEntry } from "@/components/SendBar"
-import { DevicePanel, type DeviceInfo } from "@/components/DevicePanel"
-import { DbcManager } from "@/components/DbcManager"
-import { ErrorBanner } from "@/components/ErrorBanner"
+
 import { CoachmarkTour } from "@/components/CoachmarkTour"
+import { DbcManager } from "@/components/DbcManager"
+import { DevicePanel, type DeviceInfo } from "@/components/DevicePanel"
+import { ErrorBanner } from "@/components/ErrorBanner"
+import { FilterBar } from "@/components/FilterBar"
+import { FrameTable, DEFAULT_WIDTHS, type ColumnWidths } from "@/components/FrameTable"
+import { SendBar, type SendResult, type SendProgress, type SendHistoryEntry } from "@/components/SendBar"
+import { ThemeToggle } from "@/components/ThemeToggle"
+import { Toolbar, type ChannelConfig } from "@/components/Toolbar"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/components/ui/tooltip"
-import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, type CaptureFilter, type TriggerConfig } from "@/lib/filter"
+import { BUS_OFF, ChannelBusState, type BusStatus } from "@/gsusb/busState"
+import { parseDbc, type DbcDatabase } from "@/gsusb/dbc"
+import { GsUsbDevice, parseUsbId } from "@/gsusb/device"
+import { parseCanutils, requestToIdAndData } from "@/gsusb/parse"
+import { GS_CAN_FEATURE_GET_STATE } from "@/gsusb/protocol"
+import { useFrameStore } from "@/hooks/useFrameStore"
+import { useMediaQuery } from "@/hooks/useMediaQuery"
+import { usePersistentState } from "@/hooks/usePersistentState"
 import { effectiveConfig } from "@/lib/channelConfig"
+import {
+  DEFAULT_FILTER,
+  DEFAULT_TRIGGER,
+  isFilterActive,
+  matchesFilter,
+  type CaptureFilter,
+  type TriggerConfig,
+} from "@/lib/filter"
 import { detectOs } from "@/lib/platform"
+import { applyTheme, DEFAULT_THEME, normalizeThemePreference, resolveTheme, type ThemePreference } from "@/lib/theme"
 
 /** How long a channel may stay silent before the missing-ACK hint fires. */
 const NO_ACK_HINT_MS = 5000
@@ -65,13 +76,19 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 export default function App() {
   const [config, setConfig] = usePersistentState<ChannelConfig>("channel", DEFAULT_CONFIG)
   const [customUsbId, setCustomUsbId] = usePersistentState("usbid", DEFAULT_USB_ID)
-  const [theme, setTheme] = usePersistentState<"light" | "dark">("theme", "light")
+  const [storedThemePreference, setThemePreference] = usePersistentState<ThemePreference>("theme", DEFAULT_THEME)
+  const themePreference = normalizeThemePreference(storedThemePreference)
   const [filter, setFilter] = usePersistentState<CaptureFilter>("filter", DEFAULT_FILTER)
   const [trigger, setTrigger] = usePersistentState<TriggerConfig>("trigger", DEFAULT_TRIGGER)
   const [widths, setWidths] = usePersistentState<ColumnWidths>("colwidths", DEFAULT_WIDTHS)
   const [sendHistory, setSendHistory] = usePersistentState<SendHistoryEntry[]>("sendhistory", [])
   const [dbcText, setDbcText] = usePersistentState<string>("dbc", "", () =>
-    showNotice("Storage quota exceeded — the DBC stays loaded for this session but will not survive a reload.", 10000, "dbc"))
+    showNotice(
+      "Storage quota exceeded — the DBC stays loaded for this session but will not survive a reload.",
+      10000,
+      "dbc",
+    ),
+  )
   const [dbcFileName, setDbcFileName] = usePersistentState<string>("dbcname", "")
   /** The tour shows itself once; the header button reopens it afterwards. */
   const [tourSeen, setTourSeen] = usePersistentState<boolean>("tourseen", false)
@@ -94,6 +111,8 @@ export default function App() {
   const sessionRef = useRef<ChannelBusState | null>(null)
   /** The missing-ACK hint fires at most once per channel session. */
   const noAckHinted = useRef(false)
+  /** Active USB read error message, so read recovery only clears its own banner. */
+  const readErrorRef = useRef<string | null>(null)
   const [busStatus, setBusStatus] = useState<BusStatus | null>(null)
   /**
    * Capability-masked settings the running session actually uses — what
@@ -105,6 +124,10 @@ export default function App() {
   /** Sending is refused by the driver after a lost echo; needs a restart. */
   const [txStalled, setTxStalled] = useState(false)
   const wide = useMediaQuery("(min-width: 1024px)")
+  const systemPrefersDark = useMediaQuery("(prefers-color-scheme: dark)")
+  // The header button cycles light → dark → system; its icon shows the stored
+  // preference, so "system" stays distinguishable from an explicit pick.
+  const theme = resolveTheme(themePreference, systemPrefersDark)
   // The platform never changes while the page is open, so it is read once.
   const os = useMemo(() => detectOs(), [])
 
@@ -137,8 +160,19 @@ export default function App() {
     }
   }, [dbcText])
 
-  const { rows, stats, triggerState, push, clear, seedAnchor, setPaused: setFramePaused, armTrigger } = useFrameStore({
-    trigger, dbc, config: activeConfig ?? config,
+  const {
+    rows,
+    stats,
+    triggerState,
+    push,
+    clear,
+    seedAnchor,
+    setPaused: setFramePaused,
+    armTrigger,
+  } = useFrameStore({
+    trigger,
+    dbc,
+    config: activeConfig ?? config,
   })
 
   const filterActive = useMemo(() => isFilterActive(filter), [filter])
@@ -153,7 +187,7 @@ export default function App() {
   // would defeat that on every app render.
   const mergedWidths = useMemo(() => ({ ...DEFAULT_WIDTHS, ...widths }), [widths])
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark")
+    applyTheme(document, theme)
   }, [theme])
 
   useEffect(() => {
@@ -213,10 +247,7 @@ export default function App() {
   // sent, so it reads the same masked values as startOptions(): an unsupported
   // listen-only / FD checkbox stays visually off while the saved flag is still
   // true, and neither may enable a mode MODE START would have dropped.
-  const uiConfig = useMemo(
-    () => (deviceInfo ? effectiveConfig(config, deviceInfo) : null),
-    [config, deviceInfo],
-  )
+  const uiConfig = useMemo(() => (deviceInfo ? effectiveConfig(config, deviceInfo) : null), [config, deviceInfo])
 
   const resetConnectionState = useCallback(() => {
     endSession()
@@ -225,6 +256,7 @@ export default function App() {
     setPaused(false)
     setFramePaused(false)
     deviceRef.current = null
+    readErrorRef.current = null
     setConnected(false)
     setRunning(false)
     setDeviceInfo(null)
@@ -234,83 +266,109 @@ export default function App() {
     clear(false)
   }, [clear, endSession, setFramePaused])
 
-  const startChannel = useCallback(async (dev: GsUsbDevice) => {
-    const options = startOptions(dev)
-    if (await dev.start({
-      ...options,
-      onStarted: ({ timestampUs, wallTime }) => {
-        if (deviceRef.current !== dev) return
-        endSession()
-        sessionRef.current = new ChannelBusState(options.channel, (dev.btConst.feature & GS_CAN_FEATURE_GET_STATE) !== 0)
-        // Runs before any frame from this session can be delivered.
-        setActiveConfig(options)
-        seedAnchor(timestampUs, wallTime)
-      },
-    }) && deviceRef.current === dev && sessionRef.current) {
-      setRunning(true)
-      setClockOffsetUs(dev.clockOffset)
-    }
-  }, [endSession, startOptions, seedAnchor])
-
-  const handleConnect = useCallback(async (forcePicker = false) => {
-    setBusy(true)
-    setError(null)
-    setFailedIds(null)
-    setNotice(null)
-    const vendorId = parseUsbId(customUsbId.vid)
-    const productId = parseUsbId(customUsbId.pid)
-    const custom = vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined
-    // A malformed pair would otherwise be left out of the picker silently,
-    // and the user's adapter "mysteriously" does not appear in the list.
-    if (!custom && (customUsbId.vid.trim() || customUsbId.pid.trim())) {
-      showNotice(`VID "${customUsbId.vid.trim()}" / PID "${customUsbId.pid.trim()}" is not a 1–4 digit hex pair — it was left out of the device picker.`, 8000)
-    }
-    let dev: GsUsbDevice | null = null
-    try {
-      // Skip the browser picker when exactly one granted adapter matches:
-      // reconnecting after an unplug or page reload should not require
-      // re-selecting the only device in the list.
-      if (!forcePicker) dev = await GsUsbDevice.reconnectGranted(custom)
-      if (!dev) dev = await GsUsbDevice.requestPair(custom)
-      const opened = dev
-      opened.onFrame((frame) => {
-        if (deviceRef.current !== opened) return
-        const session = sessionRef.current
-        if (session?.observe(frame)) setBusStatus(session.status)
-        push(frame)
-      })
-      opened.onError((message) => setError(message ?? null))
-      deviceRef.current = opened
-      setDeviceInfo({
-        productName: opened.productName,
-        serialNumber: opened.serialNumber,
-        swVersion: opened.swVersion,
-        hwVersion: opened.hwVersion,
-        channels: opened.icount + 1,
-        features: opened.btConst.feature,
-        fdCapable: opened.fdCapable,
-        fclkCan: opened.btConst.fclkCan,
-      })
-      // Connecting does not start the channel: the capture begins only when
-      // the user presses Start, so bus parameters can be set (or fixed)
-      // before anything goes on the wire. A start that fails is reported by
-      // handleStart without ejecting the device back to the picker.
-      setConnected(true)
-    } catch (e) {
-      if (dev) await dev.disconnect().catch(() => {})
-      // Dismissing the browser picker is a user choice, not a failure.
-      if (!(e instanceof Error && e.name === "NotFoundError")) {
-        setError(e instanceof Error ? e.message : String(e))
-        // The picker grant survives a failed open(): recover the adapter's
-        // real ids so the fix steps can fill in the udev rule even when the
-        // custom fields are empty or describe a different adapter.
-        setFailedIds(await GsUsbDevice.grantedIdsIfUnambiguous(custom))
+  const startChannel = useCallback(
+    async (dev: GsUsbDevice) => {
+      const options = startOptions(dev)
+      if (
+        (await dev.start({
+          ...options,
+          onStarted: ({ timestampUs, wallTime }) => {
+            if (deviceRef.current !== dev) return
+            endSession()
+            sessionRef.current = new ChannelBusState(
+              options.channel,
+              (dev.btConst.feature & GS_CAN_FEATURE_GET_STATE) !== 0,
+            )
+            // Runs before any frame from this session can be delivered.
+            setActiveConfig(options)
+            seedAnchor(timestampUs, wallTime)
+          },
+        })) &&
+        deviceRef.current === dev &&
+        sessionRef.current
+      ) {
+        setRunning(true)
+        setClockOffsetUs(dev.clockOffset)
       }
-      resetConnectionState()
-    } finally {
-      setBusy(false)
-    }
-  }, [customUsbId.vid, customUsbId.pid, push, resetConnectionState, showNotice])
+    },
+    [endSession, startOptions, seedAnchor],
+  )
+
+  const handleConnect = useCallback(
+    async (forcePicker = false) => {
+      setBusy(true)
+      setError(null)
+      setFailedIds(null)
+      setNotice(null)
+      const vendorId = parseUsbId(customUsbId.vid)
+      const productId = parseUsbId(customUsbId.pid)
+      const custom = vendorId !== undefined && productId !== undefined ? { vendorId, productId } : undefined
+      // A malformed pair would otherwise be left out of the picker silently,
+      // and the user's adapter "mysteriously" does not appear in the list.
+      if (!custom && (customUsbId.vid.trim() || customUsbId.pid.trim())) {
+        showNotice(
+          `VID "${customUsbId.vid.trim()}" / PID "${customUsbId.pid.trim()}" is not a 1–4 digit hex pair — it was left out of the device picker.`,
+          8000,
+        )
+      }
+      let dev: GsUsbDevice | null = null
+      try {
+        // Skip the browser picker when exactly one granted adapter matches:
+        // reconnecting after an unplug or page reload should not require
+        // re-selecting the only device in the list.
+        if (!forcePicker) dev = await GsUsbDevice.reconnectGranted(custom)
+        if (!dev) dev = await GsUsbDevice.requestPair(custom)
+        const opened = dev
+        opened.onFrame((frame) => {
+          if (deviceRef.current !== opened) return
+          const session = sessionRef.current
+          if (session?.observe(frame)) setBusStatus(session.status)
+          push(frame)
+        })
+        opened.onError((message) => {
+          if (deviceRef.current !== opened) return
+          if (message) {
+            readErrorRef.current = message
+            setError(message)
+          } else if (readErrorRef.current !== null) {
+            const prevReadError = readErrorRef.current
+            readErrorRef.current = null
+            setError((cur) => (cur === prevReadError ? null : cur))
+          }
+        })
+        deviceRef.current = opened
+        setDeviceInfo({
+          productName: opened.productName,
+          serialNumber: opened.serialNumber,
+          swVersion: opened.swVersion,
+          hwVersion: opened.hwVersion,
+          channels: opened.icount + 1,
+          features: opened.btConst.feature,
+          fdCapable: opened.fdCapable,
+          fclkCan: opened.btConst.fclkCan,
+        })
+        // Connecting does not start the channel: the capture begins only when
+        // the user presses Start, so bus parameters can be set (or fixed)
+        // before anything goes on the wire. A start that fails is reported by
+        // handleStart without ejecting the device back to the picker.
+        setConnected(true)
+      } catch (e) {
+        if (dev) await dev.disconnect().catch(() => {})
+        // Dismissing the browser picker is a user choice, not a failure.
+        if (!(e instanceof Error && e.name === "NotFoundError")) {
+          setError(e instanceof Error ? e.message : String(e))
+          // The picker grant survives a failed open(): recover the adapter's
+          // real ids so the fix steps can fill in the udev rule even when the
+          // custom fields are empty or describe a different adapter.
+          setFailedIds(await GsUsbDevice.grantedIdsIfUnambiguous(custom))
+        }
+        resetConnectionState()
+      } finally {
+        setBusy(false)
+      }
+    },
+    [customUsbId.vid, customUsbId.pid, push, resetConnectionState, showNotice],
+  )
 
   const handleDisconnect = useCallback(async () => {
     setBusy(true)
@@ -570,24 +628,39 @@ export default function App() {
     }
   }, [])
 
-  const handleConfigChange = useCallback((patch: Partial<ChannelConfig>) => {
-    setConfig((prev) => ({ ...prev, ...patch }))
-  }, [setConfig])
-  const handleCustomIdChange = useCallback((patch: { vid?: string; pid?: string }) => {
-    setCustomUsbId((prev) => ({ ...prev, ...patch }))
-  }, [setCustomUsbId])
+  const handleConfigChange = useCallback(
+    (patch: Partial<ChannelConfig>) => {
+      setConfig((prev) => ({ ...prev, ...patch }))
+    },
+    [setConfig],
+  )
+  const handleCustomIdChange = useCallback(
+    (patch: { vid?: string; pid?: string }) => {
+      setCustomUsbId((prev) => ({ ...prev, ...patch }))
+    },
+    [setCustomUsbId],
+  )
   const clearFilter = useCallback(() => setFilter(DEFAULT_FILTER), [setFilter])
   const handleClear = useCallback(() => clear(), [clear])
   const handleDismissError = useCallback(() => setError(null), [])
-  const handleToggleTheme = useCallback(() => setTheme((prev) => (prev === "dark" ? "light" : "dark")), [setTheme])
   const handleOpenDevice = useCallback(() => setDeviceOpen(true), [])
   const handleCloseDevice = useCallback(() => setDeviceOpen(false), [])
-  const handleDbcLoad = useCallback((parsed: DbcDatabase, name: string, text: string) => {
-    setDbcText(text)
-    setDbcFileName(name)
-    showNotice(`DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`, 6000, "dbc")
-  }, [setDbcText, setDbcFileName, showNotice])
-  const handleDbcClear = useCallback(() => { setDbcText(""); setDbcFileName("") }, [setDbcText, setDbcFileName])
+  const handleDbcLoad = useCallback(
+    (parsed: DbcDatabase, name: string, text: string) => {
+      setDbcText(text)
+      setDbcFileName(name)
+      showNotice(
+        `DBC loaded: ${parsed.messages.length} messages, ${parsed.messages.reduce((n, m) => n + m.signals.length, 0)} signals`,
+        6000,
+        "dbc",
+      )
+    },
+    [setDbcText, setDbcFileName, showNotice],
+  )
+  const handleDbcClear = useCallback(() => {
+    setDbcText("")
+    setDbcFileName("")
+  }, [setDbcText, setDbcFileName])
 
   /** Every icon button in the header draws its glyph at this size (the base button's default is 16px). */
   const headerIcon = "size-5"
@@ -631,18 +704,28 @@ export default function App() {
             {connected && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant={paused ? "secondary" : "ghost"} size="icon-sm" onClick={() => togglePause(!paused)}
-                    aria-label={paused ? "Resume view (Space)" : "Freeze view (Space)"}>
+                  <Button
+                    variant={paused ? "secondary" : "ghost"}
+                    size="icon-sm"
+                    onClick={() => togglePause(!paused)}
+                    aria-label={paused ? "Resume view (Space)" : "Freeze view (Space)"}
+                  >
                     {paused ? <CirclePlay className={headerIcon} /> : <CirclePause className={headerIcon} />}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{paused ? "Resume view — buffered frames appear now (Space)" : "Freeze view — frames are still recorded and counted (Space)"}</TooltipContent>
+                <TooltipContent>
+                  {paused
+                    ? "Resume view — buffered frames appear now (Space)"
+                    : "Freeze view — frames are still recorded and counted (Space)"}
+                </TooltipContent>
               </Tooltip>
             )}
             {!wide && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" onClick={handleOpenDevice} aria-label="Show device panel"><Activity className={headerIcon} /></Button>
+                  <Button variant="ghost" size="icon-sm" onClick={handleOpenDevice} aria-label="Show device panel">
+                    <Activity className={headerIcon} />
+                  </Button>
                 </TooltipTrigger>
                 <TooltipContent>Device & Bus (statistics / TEC / REC)</TooltipContent>
               </Tooltip>
@@ -655,33 +738,47 @@ export default function App() {
               </TooltipTrigger>
               <TooltipContent>Guided tour — what each area of the page does</TooltipContent>
             </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" onClick={handleToggleTheme} aria-label="Toggle theme">
-                  {theme === "dark" ? <Sun className={headerIcon} /> : <Moon className={headerIcon} />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Toggle theme</TooltipContent>
-            </Tooltip>
+            <ThemeToggle preference={themePreference} applied={theme} onChange={setThemePreference} />
           </div>
         </header>
 
         {error && (
-          <ErrorBanner error={error} os={os} customVid={customUsbId.vid} customPid={customUsbId.pid} deviceIds={failedIds} onDismiss={handleDismissError} />
+          <ErrorBanner
+            error={error}
+            os={os}
+            customVid={customUsbId.vid}
+            customPid={customUsbId.pid}
+            deviceIds={failedIds}
+            onDismiss={handleDismissError}
+          />
         )}
         {notice && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-warning/8 px-4 py-1.5 text-xs text-warning">
-            {notice.icon === "dbc" ? <FileCode2 className="size-3.5 shrink-0" /> : <Usb className="size-3.5 shrink-0" />}
+            {notice.icon === "dbc" ? (
+              <FileCode2 className="size-3.5 shrink-0" />
+            ) : (
+              <Usb className="size-3.5 shrink-0" />
+            )}
             <span className="flex-1">{notice.msg}</span>
-            <Button variant="ghost" size="icon-sm" className="size-6" onClick={hideNotice} aria-label="Dismiss notice"><X className="size-3" /></Button>
+            <Button variant="ghost" size="icon-sm" className="size-6" onClick={hideNotice} aria-label="Dismiss notice">
+              <X className="size-3" />
+            </Button>
           </div>
         )}
         {running && busOff && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
             <TriangleAlert className="size-3.5 shrink-0" />
-            <span className="flex-1">Bus-off — the controller stopped participating on the bus. Check wiring, termination and bitrate, then restart the channel.</span>
-            <Button variant="outline" size="sm" className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={busy} onClick={() => void handleRestart()}>
+            <span className="flex-1">
+              Bus-off — the controller stopped participating on the bus. Check wiring, termination and bitrate, then
+              restart the channel.
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy}
+              onClick={() => void handleRestart()}
+            >
               Restart channel
             </Button>
           </div>
@@ -689,9 +786,18 @@ export default function App() {
         {running && !busOff && txStalled && (
           <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
             <TriangleAlert className="size-3.5 shrink-0" />
-            <span className="flex-1">A sent frame was never echoed — the adapter may still be retransmitting it, so sending stays blocked to keep its TX queue from overflowing. If nothing else is on the bus to ACK it, Stop, enable Presume ACK (Advanced), then Start again.</span>
-            <Button variant="outline" size="sm" className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={busy} onClick={() => void handleRestart()}>
+            <span className="flex-1">
+              A sent frame was never echoed — the adapter may still be retransmitting it, so sending stays blocked to
+              keep its TX queue from overflowing. If nothing else is on the bus to ACK it, Stop, enable Presume ACK
+              (Advanced), then Start again.
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-6 shrink-0 border-destructive/40 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy}
+              onClick={() => void handleRestart()}
+            >
               Restart channel
             </Button>
           </div>
@@ -735,7 +841,7 @@ export default function App() {
           total={rows.length}
         />
 
-        <main className="app-canvas flex min-h-0 flex-1">
+        <main className="flex min-h-0 flex-1 app-canvas">
           <div className="flex min-w-0 flex-1 flex-col">
             <FrameTable
               rows={filteredRows}
@@ -762,8 +868,13 @@ export default function App() {
               fdEnabled={fdActive}
               fdHint={fdHint}
               disabled={!running || listenOnlyActive || busOff}
-              hint={running && busOff ? "Bus-off — restart the channel to resume sending"
-                : running && listenOnlyActive ? "Listen-only mode — a monitor never transmits, sending is disabled" : undefined}
+              hint={
+                running && busOff
+                  ? "Bus-off — restart the channel to resume sending"
+                  : running && listenOnlyActive
+                    ? "Listen-only mode — a monitor never transmits, sending is disabled"
+                    : undefined
+              }
               onSend={handleSend}
               inject={composerInject}
               history={sendHistory}
@@ -774,9 +885,13 @@ export default function App() {
             <DevicePanel {...panelProps} className={panelClass} />
           ) : (
             deviceOpen && (
-              <div className="fixed inset-0 z-40 flex justify-end bg-black/40" onClick={() => setDeviceOpen(false)}>
+              <div className="fixed inset-0 z-40 flex justify-end bg-scrim" onClick={() => setDeviceOpen(false)}>
                 <div className="h-full" onClick={(e) => e.stopPropagation()}>
-                  <DevicePanel {...panelProps} className={`${panelClass} h-full w-[min(20rem,88vw)] shadow-xl`} onClose={handleCloseDevice} />
+                  <DevicePanel
+                    {...panelProps}
+                    className={`${panelClass} h-full w-[min(20rem,88vw)] shadow-xl`}
+                    onClose={handleCloseDevice}
+                  />
                 </div>
               </div>
             )

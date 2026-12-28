@@ -3,12 +3,14 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useState } from "react"
+
 import { ChevronDown, ChevronRight, TriangleAlert, X } from "lucide-react"
+import { useState } from "react"
+
+import { PlatformSetup } from "@/components/PlatformSetup"
 import { Button } from "@/components/ui/button"
 import { guideForError } from "@/gsusb/device"
 import { errorHint, type OperatingSystem } from "@/lib/platform"
-import { PlatformSetup } from "@/components/PlatformSetup"
 
 interface ErrorBannerProps {
   error: string
@@ -52,7 +54,15 @@ export function ErrorBanner({ error, os, customVid, customPid, deviceIds, onDism
             Fix steps
           </Button>
         )}
-        <Button variant="ghost" size="icon-sm" className="size-6 shrink-0" onClick={onDismiss} aria-label="Dismiss error"><X className="size-3" /></Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="size-6 shrink-0"
+          onClick={onDismiss}
+          aria-label="Dismiss error"
+        >
+          <X className="size-3" />
+        </Button>
       </div>
       {hasSteps && open && (
         <div className="border-t border-destructive/20 px-4 py-3 font-sans leading-relaxed">

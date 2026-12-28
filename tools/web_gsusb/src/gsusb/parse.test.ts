@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { describeFrame, frameToCanutils, isEcho, lenToDlc, parseCanutils, requestToIdAndData } from "./parse"
 import {
   CAN_EFF_FLAG,
@@ -77,9 +79,10 @@ describe("parseCanutils", () => {
       const data = "AB".repeat(len)
       expect(parseCanutils(`123##0${data}`).dataText).toBe(data)
     }
-    for (const len of [9, 10, 11, 13, 63, 65]) {
-      expect(() => parseCanutils(`123##0${"AB".repeat(len)}`), `length ${len}`).toThrow()
+    for (const len of [9, 10, 11, 13, 63]) {
+      expect(() => parseCanutils(`123##0${"AB".repeat(len)}`), `length ${len}`).toThrow(/not a legal CAN DLC length/)
     }
+    expect(() => parseCanutils(`123##0${"AB".repeat(65)}`), "length 65").toThrow(/Payload too long/)
   })
 
   it("rejects an FD remote frame", () => {
@@ -182,7 +185,12 @@ describe("describeFrame", () => {
   })
 
   it("reads the device's flags", () => {
-    const p = describeFrame(0x123, 0, GS_CAN_FLAG_FD | GS_CAN_FLAG_BRS | GS_CAN_FLAG_ESI | GS_CAN_FLAG_OVERFLOW, bytes())
+    const p = describeFrame(
+      0x123,
+      0,
+      GS_CAN_FLAG_FD | GS_CAN_FLAG_BRS | GS_CAN_FLAG_ESI | GS_CAN_FLAG_OVERFLOW,
+      bytes(),
+    )
     expect(p).toMatchObject({ isFd: true, brs: true, esi: true, overflow: true, txFailed: false })
     expect(describeFrame(0x123, 0, GS_CAN_FLAG_TX_FAILED, bytes()).txFailed).toBe(true)
   })

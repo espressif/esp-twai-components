@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * Composer history: pure list operations, no React. Kept here so the
  * eviction and ordering rules — which a long capture or a multi-frame

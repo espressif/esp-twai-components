@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { CARD_GAP, VIEWPORT_PADDING, placeCard, sidePreference, type AnchorRect, type Size } from "./coachmark"
 
 const VIEWPORT: Size = { width: 1000, height: 800 }

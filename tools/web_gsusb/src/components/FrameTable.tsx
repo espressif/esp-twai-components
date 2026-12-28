@@ -3,20 +3,32 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+import {
+  ArrowDownToLine,
+  Trash2,
+  ChevronRight,
+  Pause,
+  ChevronDown,
+  Send,
+  TriangleAlert,
+  Copy,
+  Check,
+} from "lucide-react"
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDownToLine, Trash2, ChevronRight, Pause, ChevronDown, Send, TriangleAlert, Copy, Check } from "lucide-react"
+
+import { FirstConnectNotes } from "@/components/PlatformSetup"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
 import { GsUsbDevice } from "@/gsusb/device"
-import { FirstConnectNotes } from "@/components/PlatformSetup"
-import type { OperatingSystem } from "@/lib/platform"
+import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
 import { frameToCanutils, type FrameKind, type ParsedFrame } from "@/gsusb/parse"
 import { CAN_DLC_TO_LEN } from "@/gsusb/protocol"
-import { exportText, exportBlf, exportFilename, type ExportFormat } from "@/gsusb/export"
 import { MAX_ROWS, type FrameRow, type Stats, type TriggerState } from "@/hooks/useFrameStore"
 import { ROW_HEIGHT, useVirtualRows } from "@/hooks/useVirtualRows"
+import type { OperatingSystem } from "@/lib/platform"
+import { cn, download, formatRelative, formatTimestamp } from "@/lib/utils"
 
 /**
  * Frame-type chips. Classic frames stay plain muted chips; anything else
@@ -133,7 +145,21 @@ interface FrameRowViewProps {
  * row in the window.
  */
 const FrameRowView = memo(function FrameRowView({
-  row, prev, striped, selected, timeMode, anchorWall, anchorHw, showName, showChannel, filterActive, widths, clockOffsetUs, onToggle, onResend, onMeasure,
+  row,
+  prev,
+  striped,
+  selected,
+  timeMode,
+  anchorWall,
+  anchorHw,
+  showName,
+  showChannel,
+  filterActive,
+  widths,
+  clockOffsetUs,
+  onToggle,
+  onResend,
+  onMeasure,
 }: FrameRowViewProps) {
   const p = row.parsed
   const w = (key: string) => widths[key] ?? 100
@@ -191,25 +217,61 @@ const FrameRowView = memo(function FrameRowView({
         <span className="flex shrink-0 justify-center" style={{ width: w("chev") }}>
           <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", selected && "rotate-90")} />
         </span>
-        <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("time") }}>{time}</span>
-        <span className="shrink-0 tabular-nums text-muted-foreground" style={{ width: w("dt") }}
-          title={filterActive ? "Time since the previous visible row — a filter is active, so not the bus interframe gap" : "Interframe time: distance to the previous displayed frame"}>{dt}</span>
+        <span className="shrink-0 text-muted-foreground tabular-nums" style={{ width: w("time") }}>
+          {time}
+        </span>
+        <span
+          className="shrink-0 text-muted-foreground tabular-nums"
+          style={{ width: w("dt") }}
+          title={
+            filterActive
+              ? "Time since the previous visible row — a filter is active, so not the bus interframe gap"
+              : "Interframe time: distance to the previous displayed frame"
+          }
+        >
+          {dt}
+        </span>
         {showChannel && (
-          <span className="shrink-0 text-[10px] text-muted-foreground" style={{ width: w("ch") }}>can{row.channel}</span>
+          <span className="shrink-0 text-[10px] text-muted-foreground" style={{ width: w("ch") }}>
+            can{row.channel}
+          </span>
         )}
-        <span className={cn("shrink-0 text-center font-semibold", row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx")} style={{ width: w("dir") }} title={row.txFailed ? "TX failed: frame did not reach the bus" : undefined}>
+        <span
+          className={cn(
+            "shrink-0 text-center font-semibold",
+            row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx",
+          )}
+          style={{ width: w("dir") }}
+          title={row.txFailed ? "TX failed: frame did not reach the bus" : undefined}
+        >
           {row.isEcho ? (row.txFailed ? "TX✗" : "TX") : "RX"}
         </span>
         <span className="shrink-0" style={{ width: w("type") }}>
-          <span className={cn("inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium leading-none", KIND_STYLE[p.kind])}>{p.kind}</span>
+          <span
+            className={cn("inline-flex rounded px-1.5 py-0.5 text-[10px] leading-none font-medium", KIND_STYLE[p.kind])}
+          >
+            {p.kind}
+          </span>
         </span>
-        <span className="shrink-0 font-semibold" style={{ width: w("id") }}>{p.idText}</span>
+        <span className="shrink-0 font-semibold" style={{ width: w("id") }}>
+          {p.idText}
+        </span>
         {showName && (
-          <span className="shrink-0 truncate text-[11px] text-muted-foreground" style={{ width: w("name") }} title={row.messageName ?? ""}>
+          <span
+            className="shrink-0 truncate text-[11px] text-muted-foreground"
+            style={{ width: w("name") }}
+            title={row.messageName ?? ""}
+          >
             {row.messageName ?? "—"}
           </span>
         )}
-        <span className="shrink-0 text-right tabular-nums text-muted-foreground" style={{ width: w("dlc") }} title={`DLC code ${p.dlc}`}>{byteLen(p)}</span>
+        <span
+          className="shrink-0 text-right text-muted-foreground tabular-nums"
+          style={{ width: w("dlc") }}
+          title={`DLC code ${p.dlc}`}
+        >
+          {byteLen(p)}
+        </span>
         <span className="min-w-0 flex-1 truncate">
           {p.isError ? (
             <span className="text-destructive">{p.errorText}</span>
@@ -221,7 +283,9 @@ const FrameRowView = memo(function FrameRowView({
                   <span className="font-semibold text-foreground">{s.display}</span>
                 </span>
               ))}
-              {row.decodedSignals.length > 3 && <span className="text-muted-foreground">+{row.decodedSignals.length - 3}…</span>}
+              {row.decodedSignals.length > 3 && (
+                <span className="text-muted-foreground">+{row.decodedSignals.length - 3}…</span>
+              )}
             </span>
           ) : p.dataText ? (
             <span className="tracking-wide">{p.dataText.replace(/(..)/g, "$1 ").trim()}</span>
@@ -267,7 +331,25 @@ interface FrameTableProps {
 }
 
 export const FrameTable = memo(function FrameTable({
-  rows, allRows, stats, trigger, onClear, paused, running, connected, customVid, customPid, dbcLoaded, showChannel, filterActive, widths, onWidthsChange, clockOffsetUs, onResend, os, onClearFilter,
+  rows,
+  allRows,
+  stats,
+  trigger,
+  onClear,
+  paused,
+  running,
+  connected,
+  customVid,
+  customPid,
+  dbcLoaded,
+  showChannel,
+  filterActive,
+  widths,
+  onWidthsChange,
+  clockOffsetUs,
+  onResend,
+  os,
+  onClearFilter,
 }: FrameTableProps) {
   const [autoScroll, setAutoScroll] = useState(true)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set())
@@ -346,6 +428,14 @@ export const FrameTable = memo(function FrameTable({
     })
   }, [])
 
+  // Clear does not reset sequence numbers, so drop stale expansion state when
+  // the capture itself is emptied.
+  useEffect(() => {
+    if (allRows.length !== 0) return
+    setExpanded((prev) => (prev.size === 0 ? prev : new Set()))
+    setExtraHeights((prev) => (prev.size === 0 ? prev : new Map()))
+  }, [allRows.length])
+
   useEffect(() => {
     if (!exportOpen) return
     const onDown = (e: PointerEvent) => {
@@ -375,9 +465,17 @@ export const FrameTable = memo(function FrameTable({
     const name = exportFilename(fmt, stats.dropped > 0 ? `last${MAX_ROWS}` : undefined)
     if (fmt === "blf") {
       const bytes = exportBlf(data, baseTs)
-      download(name, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, "application/octet-stream")
+      download(
+        name,
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+        "application/octet-stream",
+      )
     } else {
-      download(name, exportText(data, fmt, baseTs), fmt === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8")
+      download(
+        name,
+        exportText(data, fmt, baseTs),
+        fmt === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8",
+      )
     }
     setExportOpen(false)
   }
@@ -416,8 +514,7 @@ export const FrameTable = memo(function FrameTable({
   }
 
   const w = (key: string) => widths[key] ?? 100
-  const fixedCols = COLUMNS.filter((c) =>
-    (c.key !== "name" || showName) && (c.key !== "ch" || showChannel))
+  const fixedCols = COLUMNS.filter((c) => (c.key !== "name" || showName) && (c.key !== "ch" || showChannel))
   const minWidth = fixedCols.reduce((n, c) => n + w(c.key) + 12, 0) + 240
 
   return (
@@ -430,8 +527,9 @@ export const FrameTable = memo(function FrameTable({
         <div className="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
           <TriangleAlert className="size-3.5 shrink-0" />
           <span className="flex-1">
-            The adapter reported <b>{stats.overflows.toLocaleString()}</b> receive overflow{stats.overflows === 1 ? "" : "s"} — its buffer filled before this page
-            could drain it, so frames were lost on the device. The capture is incomplete and no export can recover them.
+            The adapter reported <b>{stats.overflows.toLocaleString()}</b> receive overflow
+            {stats.overflows === 1 ? "" : "s"} — its buffer filled before this page could drain it, so frames were lost
+            on the device. The capture is incomplete and no export can recover them.
           </span>
         </div>
       )}
@@ -444,20 +542,27 @@ export const FrameTable = memo(function FrameTable({
           ref={scrollRef}
           onScroll={onScroll}
           className={cn(
-            "capture-surface min-h-0 flex-1 font-mono text-xs",
+            "min-h-0 flex-1 capture-surface font-mono text-xs",
             rows.length > 0 ? "overflow-auto" : "overflow-hidden",
           )}
         >
           <div className="min-h-full" style={{ minWidth }}>
-            <div ref={headerRef} className="sticky top-0 z-10 flex items-center gap-3 border-b border-border/80 bg-card px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            <div
+              ref={headerRef}
+              className="sticky top-0 z-10 flex items-center gap-3 border-b border-border/80 bg-card px-4 py-2 text-[10px] font-medium tracking-wider text-muted-foreground uppercase"
+            >
               {fixedCols.map((c) => (
                 <div key={c.key} className="relative shrink-0" style={{ width: w(c.key) }}>
                   {c.label && (
                     <span
                       className={cn(c.key === "dlc" && "block text-right")}
-                      title={c.key === "dt" && filterActive
-                        ? "Filter active: Δt is the distance to the previous visible row, not the previous frame on the bus"
-                        : c.key === "dlc" ? "Payload byte count (hover a row value for the wire DLC code)" : undefined}
+                      title={
+                        c.key === "dt" && filterActive
+                          ? "Filter active: Δt is the distance to the previous visible row, not the previous frame on the bus"
+                          : c.key === "dlc"
+                            ? "Payload byte count (hover a row value for the wire DLC code)"
+                            : undefined
+                      }
                     >
                       {c.key === "dt" && filterActive ? "Δt*" : c.label}
                     </span>
@@ -465,7 +570,7 @@ export const FrameTable = memo(function FrameTable({
                   {c.key !== "chev" && (
                     <span
                       onPointerDown={(e) => startResize(c.key, e)}
-                      className="absolute -right-1.5 top-0 h-full w-3 cursor-col-resize touch-none"
+                      className="absolute top-0 -right-1.5 h-full w-3 cursor-col-resize touch-none"
                       title="Drag to resize"
                     />
                   )}
@@ -520,7 +625,9 @@ export const FrameTable = memo(function FrameTable({
                 {allRows.length === 0
                   ? trigger.phase === "waiting"
                     ? `Trigger armed · ${trigger.buffered} buffered — frames are recorded only after it fires`
-                    : running ? "Waiting for frames…" : "Connect a device and start the channel to see live traffic"
+                    : running
+                      ? "Waiting for frames…"
+                      : "Connect a device and start the channel to see live traffic"
                   : "No frames match the filter"}
               </p>
               {allRows.length === 0 && !running && !connected && (
@@ -529,8 +636,8 @@ export const FrameTable = memo(function FrameTable({
                     <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-foreground">
                       <p className="font-semibold">This browser cannot open the adapter</p>
                       <p className="mt-0.5 text-muted-foreground">
-                        The page needs WebUSB, which only Chromium-based browsers provide. Open it in Chrome or Edge, over{" "}
-                        <code className="font-mono">https</code> or <code className="font-mono">localhost</code>.
+                        The page needs WebUSB, which only Chromium-based browsers provide. Open it in Chrome or Edge,
+                        over <code className="font-mono">https</code> or <code className="font-mono">localhost</code>.
                       </p>
                     </div>
                   ) : (
@@ -543,7 +650,8 @@ export const FrameTable = memo(function FrameTable({
               {allRows.length > 0 && rows.length === 0 && (
                 <div className="pointer-events-auto flex flex-col items-center gap-2 font-sans text-xs text-muted-foreground">
                   <p>
-                    {allRows.length.toLocaleString()} frame{allRows.length === 1 ? "" : "s"} captured, all hidden by the current filter.
+                    {allRows.length.toLocaleString()} frame{allRows.length === 1 ? "" : "s"} captured, all hidden by the
+                    current filter.
                   </p>
                   {onClearFilter && (
                     <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onClearFilter}>
@@ -562,17 +670,26 @@ export const FrameTable = memo(function FrameTable({
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground">Time</span>
           <Select value={timeMode} onValueChange={(v) => setTimeMode(v as TimeMode)}>
-            <SelectTrigger className="h-7 w-28 text-[11px]" size="sm"><span className="truncate">{TIME_MODE_LABEL[timeMode]}</span></SelectTrigger>
+            <SelectTrigger className="h-7 w-28 text-[11px]" size="sm">
+              <span className="truncate">{TIME_MODE_LABEL[timeMode]}</span>
+            </SelectTrigger>
             <SelectContent>
               {(Object.keys(TIME_MODE_LABEL) as TimeMode[]).map((m) => (
-                <SelectItem key={m} value={m} className={m === "wall" ? "font-mono" : undefined}>{TIME_MODE_LABEL[m]}</SelectItem>
+                <SelectItem key={m} value={m} className={m === "wall" ? "font-mono" : undefined}>
+                  {TIME_MODE_LABEL[m]}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant={autoScroll ? "secondary" : "outline"} size="icon-sm" onClick={() => setAutoScroll((v) => !v)} aria-label="Toggle auto-scroll">
+            <Button
+              variant={autoScroll ? "secondary" : "outline"}
+              size="icon-sm"
+              onClick={() => setAutoScroll((v) => !v)}
+              aria-label="Toggle auto-scroll"
+            >
               <ArrowDownToLine />
             </Button>
           </TooltipTrigger>
@@ -580,27 +697,54 @@ export const FrameTable = memo(function FrameTable({
         </Tooltip>
 
         <div className="relative" ref={exportRef}>
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setExportOpen((v) => !v)}
-            disabled={allRows.length === 0} aria-expanded={exportOpen} aria-haspopup="menu">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 text-xs"
+            onClick={() => setExportOpen((v) => !v)}
+            disabled={allRows.length === 0}
+            aria-expanded={exportOpen}
+            aria-haspopup="menu"
+          >
             Export <ChevronDown className="size-3" />
           </Button>
           {exportOpen && (
             <div className="absolute bottom-full left-0 z-30 mb-1 w-52 rounded-md border bg-popover p-1 shadow-md">
               {(["candump", "csv", "asc", "blf"] as ExportFormat[]).map((fmt) => (
-                <div key={fmt} className="flex items-center justify-between gap-1 rounded px-2 py-1 text-xs hover:bg-accent">
+                <div
+                  key={fmt}
+                  className="flex items-center justify-between gap-1 rounded px-2 py-1 text-xs hover:bg-accent"
+                >
                   <span className="font-mono uppercase">{fmt === "candump" ? "candump .log" : `.${fmt}`}</span>
                   <span className="flex gap-1">
-                    <button type="button" className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                      onClick={() => doExport(fmt, false)} title="Export all captured frames">All</button>
-                    <button type="button" className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                      onClick={() => doExport(fmt, true)} disabled={!filterActive || rows.length === 0}
-                      title={filterActive ? "Export only frames matching the current filter" : "Enable a filter to export a subset"}>Filtered</button>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => doExport(fmt, false)}
+                      title="Export all captured frames"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded bg-muted px-1.5 py-0.5 text-[10px] hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => doExport(fmt, true)}
+                      disabled={!filterActive || rows.length === 0}
+                      title={
+                        filterActive
+                          ? "Export only frames matching the current filter"
+                          : "Enable a filter to export a subset"
+                      }
+                    >
+                      Filtered
+                    </button>
                   </span>
                 </div>
               ))}
               {stats.dropped > 0 && (
                 <p className="px-2 py-1 text-[10px] leading-relaxed text-warning">
-                  The list only kept the most recent {MAX_ROWS.toLocaleString()} frames — {stats.dropped.toLocaleString()} older ones are gone, so no export can contain them.
+                  The list only kept the most recent {MAX_ROWS.toLocaleString()} frames —{" "}
+                  {stats.dropped.toLocaleString()} older ones are gone, so no export can contain them.
                 </p>
               )}
               <p className="px-2 py-1 text-[10px] leading-relaxed text-muted-foreground">
@@ -611,12 +755,21 @@ export const FrameTable = memo(function FrameTable({
           )}
         </div>
 
-        <div className="ml-auto flex items-center gap-3 font-mono text-xs tabular-nums text-muted-foreground">
-          <span>RX <b className="text-rx">{stats.rx.toLocaleString()}</b></span>
-          <span>TX <b className="text-tx">{stats.tx.toLocaleString()}</b></span>
-          <span>ERR <b className={cn(stats.errors > 0 && "text-destructive")}>{stats.errors.toLocaleString()}</b></span>
+        <div className="ml-auto flex items-center gap-3 font-mono text-xs text-muted-foreground tabular-nums">
+          <span>
+            RX <b className="text-rx">{stats.rx.toLocaleString()}</b>
+          </span>
+          <span>
+            TX <b className="text-tx">{stats.tx.toLocaleString()}</b>
+          </span>
+          <span>
+            ERR <b className={cn(stats.errors > 0 && "text-destructive")}>{stats.errors.toLocaleString()}</b>
+          </span>
           {stats.overflows > 0 && (
-            <span className="text-destructive" title="Receive overflows reported by the adapter: frames it received but could not hand over">
+            <span
+              className="text-destructive"
+              title="Receive overflows reported by the adapter: frames it received but could not hand over"
+            >
               OVF <b>{stats.overflows.toLocaleString()}</b>
             </span>
           )}
@@ -629,14 +782,18 @@ export const FrameTable = memo(function FrameTable({
             </span>
           )}
           {paused && (
-            <span className="flex items-center gap-1 text-warning"
-              title={running ? "View frozen: incoming frames are still recorded" : "View frozen"}>
+            <span
+              className="flex items-center gap-1 text-warning"
+              title={running ? "View frozen: incoming frames are still recorded" : "View frozen"}
+            >
               <Pause className="size-3" /> frozen
             </span>
           )}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" onClick={onClear} aria-label="Clear list"><Trash2 /></Button>
+              <Button variant="ghost" size="icon-sm" onClick={onClear} aria-label="Clear list">
+                <Trash2 />
+              </Button>
             </TooltipTrigger>
             <TooltipContent>Clear list (Ctrl/Cmd + L)</TooltipContent>
           </Tooltip>
@@ -678,7 +835,17 @@ function CopyFrame({ text }: { text: string }) {
   )
 }
 
-function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow; timeText: string; clockOffsetUs?: number; onResend: (text: string) => void }) {
+function FrameDetail({
+  row,
+  timeText,
+  clockOffsetUs,
+  onResend,
+}: {
+  row: FrameRow
+  timeText: string
+  clockOffsetUs?: number
+  onResend: (text: string) => void
+}) {
   const p = row.parsed
   const bytes = useMemo(() => {
     const out: string[] = []
@@ -690,28 +857,49 @@ function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow
     <div className="grid gap-4 border-b bg-card px-4 py-3 font-mono text-[11px] sm:grid-cols-2">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
         <dt className="text-muted-foreground">CAN ID</dt>
-        <dd>0x{p.idText} {p.isExtended ? "(29-bit extended)" : "(11-bit standard)"}</dd>
-        {row.messageName && <><dt className="text-muted-foreground">DBC message</dt><dd className="font-sans font-medium">{row.messageName}</dd></>}
+        <dd>
+          0x{p.idText} {p.isExtended ? "(29-bit extended)" : "(11-bit standard)"}
+        </dd>
+        {row.messageName && (
+          <>
+            <dt className="text-muted-foreground">DBC message</dt>
+            <dd className="font-sans font-medium">{row.messageName}</dd>
+          </>
+        )}
         <dt className="text-muted-foreground">Frame</dt>
         <dd>{p.isFd ? `CAN FD${p.brs ? " · bit-rate switch" : ""}` : p.isRtr ? "Remote request" : "Classic CAN"}</dd>
         <dt className="text-muted-foreground">DLC</dt>
-        <dd>{p.dlc} ({bytes.length} bytes)</dd>
+        <dd>
+          {p.dlc} ({bytes.length} bytes)
+        </dd>
         <dt className="text-muted-foreground">Direction</dt>
         <dd className={row.isEcho ? (row.txFailed ? "text-destructive" : "text-tx") : "text-rx"}>
           {row.isEcho ? (row.txFailed ? "TX echo — send failed, frame did not reach the bus" : "TX echo") : "RX"}
         </dd>
         <dt className="text-muted-foreground">Timestamp</dt>
-        <dd>{timeText}{clockOffsetUs !== undefined && row.hwTimestampUs !== undefined ? ` · host-aligned ${new Date((clockOffsetUs + row.hwTimestampUs) / 1000).toISOString()}` : ""}</dd>
+        <dd>
+          {timeText}
+          {clockOffsetUs !== undefined && row.hwTimestampUs !== undefined
+            ? ` · host-aligned ${new Date((clockOffsetUs + row.hwTimestampUs) / 1000).toISOString()}`
+            : ""}
+        </dd>
         <dt className="text-muted-foreground">Flags</dt>
-        <dd>{[p.esi && "ESI", p.overflow && "OVERFLOW", row.txFailed && "TX FAILED"].filter(Boolean).join(", ") || "—"}</dd>
+        <dd>
+          {[p.esi && "ESI", p.overflow && "OVERFLOW", row.txFailed && "TX FAILED"].filter(Boolean).join(", ") || "—"}
+        </dd>
         <dt className="text-muted-foreground">candump</dt>
         <dd className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{frameToCanutils(p)}</span>
           <CopyFrame text={frameToCanutils(p)} />
           {!p.isError && (
-            <Button variant="ghost" size="icon-sm" className="size-6 shrink-0"
-              title="Put this frame back in the composer" aria-label="Resend this frame"
-              onClick={() => onResend(frameToCanutils(p))}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-6 shrink-0"
+              title="Put this frame back in the composer"
+              aria-label="Resend this frame"
+              onClick={() => onResend(frameToCanutils(p))}
+            >
               <Send className="size-3" />
             </Button>
           )}
@@ -724,8 +912,13 @@ function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow
             <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
               {row.decodedSignals.map((s) => (
                 <div key={s.name} className="col-span-2 flex justify-between gap-3">
-                  <dt className="truncate text-muted-foreground" title={s.name}>{s.name}</dt>
-                  <dd className="shrink-0 font-semibold text-foreground">{s.display}{s.enumText ? ` · ${s.enumText}` : ""}</dd>
+                  <dt className="truncate text-muted-foreground" title={s.name}>
+                    {s.name}
+                  </dt>
+                  <dd className="shrink-0 font-semibold text-foreground">
+                    {s.display}
+                    {s.enumText ? ` · ${s.enumText}` : ""}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -734,7 +927,11 @@ function FrameDetail({ row, timeText, clockOffsetUs, onResend }: { row: FrameRow
         <p className="mb-1.5 text-muted-foreground">Payload · hex</p>
         {bytes.length ? (
           <div className="grid grid-cols-[repeat(8,minmax(0,1fr))] gap-x-2 gap-y-1">
-            {bytes.map((b, i) => <span key={i} className="tabular-nums">{b}</span>)}
+            {bytes.map((b, i) => (
+              <span key={i} className="tabular-nums">
+                {b}
+              </span>
+            ))}
           </div>
         ) : (
           <p className="text-muted-foreground">{p.isError ? p.errorText : "No payload"}</p>

@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
+
 import { FrameReassembler, frameSizeFor, maxFrameSize, payloadLength, plausibleHeader, type WireFrame } from "./framing"
 import {
   GS_CAN_FLAG_BRS,
@@ -16,7 +18,15 @@ import {
 
 /** Build a wire frame; `len` pads the payload field out to its fixed size. */
 function encode(
-  opts: { echoId?: number; canId?: number; dlc?: number; channel?: number; flags?: number; data?: number[]; ts?: number } = {},
+  opts: {
+    echoId?: number
+    canId?: number
+    dlc?: number
+    channel?: number
+    flags?: number
+    data?: number[]
+    ts?: number
+  } = {},
 ): Uint8Array {
   const flags = opts.flags ?? 0
   const fd = (flags & GS_CAN_FLAG_FD) !== 0

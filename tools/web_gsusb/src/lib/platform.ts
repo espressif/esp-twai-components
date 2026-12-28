@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * Platform detection and the first-connect guidance that depends on it.
  *
@@ -145,7 +146,8 @@ const ERROR_HINTS: Record<"access-denied" | "claim-interface", Record<SetupKind,
   },
   "claim-interface": {
     linux: "The kernel gs_usb driver may hold this interface — try sudo rmmod gs_usb. See the steps below.",
-    windows: "Another program or driver holds this interface — close other CAN tools and bind WinUSB with Zadig. See the steps below.",
+    windows:
+      "Another program or driver holds this interface — close other CAN tools and bind WinUSB with Zadig. See the steps below.",
     none: "Another program is already using the adapter — close it, replug the device. See the notes below.",
     both: "Something else holds the interface: gs_usb on Linux, another app or driver on Windows. See the steps below.",
   },

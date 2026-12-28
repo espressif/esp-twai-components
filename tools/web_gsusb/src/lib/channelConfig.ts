@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+import type { ChannelConfig } from "@/components/Toolbar"
 import {
   GS_CAN_FEATURE_HW_TIMESTAMP,
   GS_CAN_FEATURE_LISTEN_ONLY,
@@ -11,7 +13,6 @@ import {
   GS_CAN_FEATURE_PRESUME_ACK,
   GS_CAN_FEATURE_TRIPLE_SAMPLE,
 } from "@/gsusb/protocol"
-import type { ChannelConfig } from "@/components/Toolbar"
 
 /** What the connected adapter can do, as far as channel settings care. */
 export interface AdapterCaps {

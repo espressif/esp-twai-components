@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+import { frameToCanutils } from "@/gsusb/parse"
 /**
  * Capture exporters: candump (canutils), CSV, Vector ASC and Vector BLF.
  *
@@ -12,7 +14,6 @@
  * python-can `can/io/asc.py` and `can/io/blf.py`.
  */
 import type { FrameRow } from "@/hooks/useFrameStore"
-import { frameToCanutils } from "@/gsusb/parse"
 import { formatTimestamp } from "@/lib/utils"
 
 export type ExportFormat = "candump" | "csv" | "asc" | "blf"
@@ -58,7 +59,9 @@ export function exportText(rows: FrameRow[], fmt: "candump" | "csv" | "asc", bas
 /** `(<seconds>) <channel> <ID>#<DATA>` — the exact `candump -L` log form. */
 function toCandump(rows: FrameRow[], baseTs: number): string {
   return rows
-    .map((r) => `(${(Math.max(0, r.wallTime - baseTs) / 1000).toFixed(6)}) can${r.channel} ${frameToCanutils(r.parsed)}`)
+    .map(
+      (r) => `(${(Math.max(0, r.wallTime - baseTs) / 1000).toFixed(6)}) can${r.channel} ${frameToCanutils(r.parsed)}`,
+    )
     .join("\n")
 }
 

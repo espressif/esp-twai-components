@@ -3,12 +3,14 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { useCallback, useRef, useState } from "react"
 
-const PREFIX = "webgsusb."
+import { STORAGE_PREFIX } from "@/lib/storageKeys"
+
 /** Bump when a persisted shape changes incompatibly; stale data is then wiped. */
 const SCHEMA_VERSION = "1"
-const SCHEMA_KEY = PREFIX + "schema"
+const SCHEMA_KEY = STORAGE_PREFIX + "schema"
 
 /**
  * Version-stamp the storage on first use and drop everything persisted under
@@ -23,7 +25,7 @@ function migrateSchema(): void {
     const stale: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k && k.startsWith(PREFIX) && k !== SCHEMA_KEY) stale.push(k)
+      if (k && k.startsWith(STORAGE_PREFIX) && k !== SCHEMA_KEY) stale.push(k)
     }
     for (const k of stale) localStorage.removeItem(k)
     localStorage.setItem(SCHEMA_KEY, SCHEMA_VERSION)
@@ -78,7 +80,7 @@ export function usePersistentState<T>(
 
   const [value, setValue] = useState<T>(() => {
     try {
-      const raw = localStorage.getItem(PREFIX + key)
+      const raw = localStorage.getItem(STORAGE_PREFIX + key)
       return raw !== null ? (JSON.parse(raw) as T) : initial
     } catch {
       return initial
@@ -103,7 +105,7 @@ export function usePersistentState<T>(
       // Latest value for this key wins; the write itself is coalesced.
       queued.set(key, () => {
         try {
-          localStorage.setItem(PREFIX + key, JSON.stringify(resolved))
+          localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(resolved))
         } catch {
           /* storage full or private mode — keep the session value, tell the caller */
           // Deferred to its own task: the caller may still be mid-update (a DBC

@@ -10,10 +10,21 @@ npm run dev           # dev server
 npm test              # unit tests (protocol layer, no hardware needed)
 npm run test:coverage # same, with per-module coverage floors
 npm run typecheck     # tsc -b
+npm run lint          # oxlint (correctness rules, TS/unicorn/import/vitest plugins)
+npm run fmt           # oxfmt: writes formatting, import order and Tailwind class order
+npm run fmt:check     # same, report only (what CI runs)
 npm run build         # typecheck + production bundle in dist/
 npm run preview       # serve the production bundle
-npm run check         # typecheck + tests + build
+npm run check         # typecheck + lint + format check + tests + build
 ```
+
+`oxfmt` is the formatter and `oxlint` the linter, both in `.oxfmtrc.json` / `.oxlintrc.json`.
+Formatting is not a matter of taste here: `sortTailwindcss` orders `class`/`className` (and the
+`cn`/`cva` calls) against `src/index.css`, and `sortImports` orders import statements — so
+`npm run fmt` rewrites both. The oxlint React plugin is deliberately off: its React Compiler rules
+(such as `refs` and `set-state-in-effect`) fire on patterns this code uses on purpose (`useFrameStore`
+and `useVirtualRows` read refs during render as an external store, the coachmark card derives state
+in an effect), so it stays out until that refactor is on the table.
 
 The test suite is the fastest way to check a protocol change: `src/gsusb` has no React and no DOM dependency, so framing, bit timing, cansend parsing, DBC decoding, bus-load accounting and all four exporters are exercised as plain functions. `device.test.ts` drives the whole driver against a scripted `USBDevice` stand-in, which is how the read pipeline's concurrency, out-of-order completions, split frames, stale-completion forwarding and echo confirmation across a restart are verified without an adapter.
 
@@ -21,7 +32,7 @@ The build is fully static. Vite uses a relative `base` (`"./"`), so `dist/` can 
 
 `BASE_URL` can override the base if you deliberately need an absolute deploy path, but the docs build keeps the relative default: the CI link checker resolves built pages under `docs_build_output`, and absolute `/...` URLs would point to a non-existent path there.
 
-CI (`.github/workflows/web_gsusb.yml`) runs typecheck → test → coverage. The build and the relative-base property are covered by the docs deploy workflow (`deploy_gh_pages.yml`), which builds the tool and runs its link checker over every built page under `docs_build_output` — an absolute `/assets/...` URL would fail there.
+CI (`.github/workflows/web_gsusb.yml`) runs typecheck → lint → format check → test → coverage. The build and the relative-base property are covered by the docs deploy workflow (`deploy_gh_pages.yml`), which builds the tool and runs its link checker over every built page under `docs_build_output` — an absolute `/assets/...` URL would fail there.
 
 ## Architecture
 
@@ -39,10 +50,12 @@ src/
 │   └── export.ts   # candump / CSV / Vector ASC / Vector BLF exporters
 ├── hooks/          # frame buffer (rAF batching, stats, trigger), persisted state
 ├── components/     # Toolbar / FilterBar / FrameTable / SendBar / DevicePanel / DbcManager
-│   │               # CoachmarkTour (first-run tour; steps in lib/tour.ts)
+│   │               # CoachmarkTour (first-run tour; steps in lib/tour.ts),
+│   │               # ThemeToggle (light/dark/system selector)
 │   └── ui/         # shadcn/ui primitives (Radix + Tailwind) + coachmark.tsx
 ├── lib/            # filter.ts, busLoad.ts, channelConfig.ts, platform.ts,
-│                   # sendHistory.ts, coachmark.ts (card placement), tour.ts, utils.ts
+│                   # sendHistory.ts, coachmark.ts (card placement), tour.ts,
+│                   # theme.ts (light/dark resolution), utils.ts
 └── App.tsx         # composition & connection state machine
 ```
 
@@ -84,3 +97,26 @@ These are the protocol quirks the implementation relies on. Most are pinned by u
 - **Statistics**: bus load is the share of the trailing 1-second window during which the bus was busy, computed from each frame's approximate on-wire duration. The bit model is centralised in `lib/busLoad.ts` (`BIT_MODEL`) and covered by `busLoad.test.ts`: classic frames at the arbitration rate, FD frames split between the arbitration rate (header up to BRS) and the data rate (payload + CRC) — an FD frame without BRS stays at the arbitration rate throughout. Frame rate and load decay to zero when the bus goes silent. Failed TX echoes never reached the bus and are excluded; in loopback the adapter feeds each TX frame back as an RX copy, so the echo is not sampled twice. A 29-bit classic ID costs 20 more bits than an 11-bit one (SRR, IDE and the 18-bit extension), the same delta the FD header model uses. *Top IDs by traffic* tracks the first 2,048 distinct IDs and marks itself `capped` beyond that, so a fuzzed bus cannot grow the panel without bound; RX/TX/ERR totals always count every frame.
 - **Trigger**: while armed, frames are buffered in a ring of `preTrigger` length and are not shown until the trigger fires; the frame that fires the trigger is included. Counters and statistics are computed from every received frame regardless.
 - **Export layouts**: ASC/BLF were cross-checked against `python-can` (`can/io/asc.py`, `can/io/blf.py`). BLF is written as a single uncompressed log container (method 0), so readers do not need zlib support. Export times are relative to the first captured frame, unlike the UI's relative column, which is anchored at channel start for a fresh capture.
+
+## Theming
+
+Colour lives in `src/index.css` only. `:root` and `.dark` each define a full set of tokens and
+`@theme inline` maps them to Tailwind's `--color-*`, so a component writes `bg-card` and gets the
+right value in both themes. Two consequences for component code:
+
+- No `dark:` variants. No component writes one — a component that needs two values per theme is
+  asking for a token (`--scrim`, `--row-stripe`). `@custom-variant dark (&:is(.dark *))` stays in
+  `index.css` so that if one is ever written it follows the `.dark` class rather than Tailwind's
+  default `prefers-color-scheme` media query, which would ignore an explicit override.
+- No fixed palette colours (`bg-white`, `text-amber-500`, `bg-black/40`). Use the semantic token
+  (`bg-primary-foreground`, `text-warning`, `bg-scrim`): white on `.dark`'s near-white `--primary`
+  is 1.3:1, and amber-400 on a white card is 1.7:1 — both invisible where it counts.
+
+The theme preference is `lib/theme.ts`: `"system"` by default, resolved through
+`prefers-color-scheme` and applied as a `.dark` class on `<html>`; the header's `ThemeToggle`
+cycles light → dark → system, so an explicit pick can always be handed back to the OS. The inline
+script in `index.html` applies the same resolution before first paint — class and `theme-color`
+meta together — so neither the page nor the address bar flashes; `applyTheme` redoes it after
+mount and on every later change. The script reads the preference through a key that
+`vite.config.ts` injects from `lib/storageKeys.ts` — the same constant `usePersistentState` writes
+under — so the bootstrap cannot drift from the hook.

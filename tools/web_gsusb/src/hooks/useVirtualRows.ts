@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { useCallback, useEffect, useRef, useState } from "react"
 
 /** Fixed row height in px. Every capture row is one line; only an expanded
@@ -91,7 +92,11 @@ export function useVirtualRows(
   stickyInset = 0,
 ) {
   const [range, setRange] = useState<VirtualRange>({
-    start: 0, end: Math.min(count, 60), padTop: 0, padBottom: 0, totalHeight: count * ROW_HEIGHT,
+    start: 0,
+    end: Math.min(count, 60),
+    padTop: 0,
+    padBottom: 0,
+    totalHeight: count * ROW_HEIGHT,
   })
   const raf = useRef(0)
   /** Read inside rAF callbacks, which run after the render that changed it. */
@@ -103,8 +108,11 @@ export function useVirtualRows(
     if (!el) return
     const next = computeRange(count, el.scrollTop, el.clientHeight, extraRef.current, stickyInset)
     setRange((prev) =>
-      prev.start === next.start && prev.end === next.end && prev.padTop === next.padTop &&
-      prev.padBottom === next.padBottom && prev.totalHeight === next.totalHeight
+      prev.start === next.start &&
+      prev.end === next.end &&
+      prev.padTop === next.padTop &&
+      prev.padBottom === next.padBottom &&
+      prev.totalHeight === next.totalHeight
         ? prev
         : next,
     )

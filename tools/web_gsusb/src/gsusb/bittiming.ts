@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * CAN bit-timing calculation — a direct port of the Linux kernel's
  * `can_calc_bittiming()` (drivers/net/can/dev/calc_bittiming.c).
@@ -155,7 +156,13 @@ export function calcBittiming(clockHz: number, bitrate: number, btc: BittimingCo
 export function bittimingConstFrom(words: Uint32Array | number[]): BittimingConst {
   const [tseg1Min, tseg1Max, tseg2Min, tseg2Max, sjwMax, brpMin, brpMax, brpInc] = words
   return {
-    tseg1Min, tseg1Max, tseg2Min, tseg2Max, sjwMax, brpMin, brpMax,
+    tseg1Min,
+    tseg1Max,
+    tseg2Min,
+    tseg2Max,
+    sjwMax,
+    brpMin,
+    brpMax,
     brpInc: Math.max(1, brpInc),
   }
 }

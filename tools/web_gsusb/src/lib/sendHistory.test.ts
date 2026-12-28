@@ -3,8 +3,17 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
-import { MAX_HISTORY, recordHistory, removeEntry, toggleFavorite, trimHistory, type SendHistoryEntry } from "./sendHistory"
+
+import {
+  MAX_HISTORY,
+  recordHistory,
+  removeEntry,
+  toggleFavorite,
+  trimHistory,
+  type SendHistoryEntry,
+} from "./sendHistory"
 
 const entry = (text: string, favorite = false): SendHistoryEntry => ({ text, favorite })
 

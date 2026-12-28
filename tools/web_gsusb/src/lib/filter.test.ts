@@ -3,13 +3,26 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from "vitest"
-import { DEFAULT_FILTER, DEFAULT_TRIGGER, isFilterActive, matchesFilter, matchesTrigger, parseId, type CaptureFilter } from "./filter"
+
 import { describeFrame } from "@/gsusb/parse"
 import { CAN_EFF_FLAG, CAN_RTR_FLAG, GS_CAN_FLAG_FD } from "@/gsusb/protocol"
 import type { FrameRow } from "@/hooks/useFrameStore"
 
-function row(opts: { canId?: number; dlc?: number; flags?: number; data?: number[]; isEcho?: boolean; dbcText?: string } = {}): FrameRow {
+import {
+  DEFAULT_FILTER,
+  DEFAULT_TRIGGER,
+  isFilterActive,
+  matchesFilter,
+  matchesTrigger,
+  parseId,
+  type CaptureFilter,
+} from "./filter"
+
+function row(
+  opts: { canId?: number; dlc?: number; flags?: number; data?: number[]; isEcho?: boolean; dbcText?: string } = {},
+): FrameRow {
   const data = new Uint8Array(opts.data ?? [])
   return {
     seq: 0,
@@ -47,16 +60,20 @@ describe("isFilterActive", () => {
 })
 
 describe("parseId", () => {
-  it("reads bare hex, 0x-prefixed hex and decimal", () => {
+  it("reads bare and 0x-prefixed hex", () => {
     expect(parseId("10")).toBe(0x10)
     expect(parseId("0x10")).toBe(0x10)
     expect(parseId("1f")).toBe(0x1f)
     expect(parseId("7FF")).toBe(0x7ff)
+    expect(parseId("99")).toBe(0x99)
   })
 
-  it("returns NaN for empty input", () => {
+  it("returns NaN for empty or non-hex input", () => {
     expect(Number.isNaN(parseId(""))).toBe(true)
     expect(Number.isNaN(parseId("   "))).toBe(true)
+    expect(Number.isNaN(parseId("0x"))).toBe(true)
+    expect(Number.isNaN(parseId("99g"))).toBe(true)
+    expect(Number.isNaN(parseId("xyz"))).toBe(true)
   })
 })
 

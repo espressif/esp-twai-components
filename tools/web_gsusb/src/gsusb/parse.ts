@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * CAN frame <-> canutils (candump / cansend) text conversions.
  *   classic: 123#DEADBEEF   123#R   123#R8
@@ -64,12 +65,7 @@ export interface ParsedFrame {
 const hex = (n: number, w: number) => n.toString(16).toUpperCase().padStart(w, "0")
 const HEX_RE = /^[0-9a-fA-F]*$/
 
-export function describeFrame(
-  canId: number,
-  dlc: number,
-  flags: number,
-  data: Uint8Array,
-): ParsedFrame {
+export function describeFrame(canId: number, dlc: number, flags: number, data: Uint8Array): ParsedFrame {
   const isExtended = (canId & CAN_EFF_FLAG) !== 0
   const isRtr = (canId & CAN_RTR_FLAG) !== 0
   const isError = (canId & CAN_ERR_FLAG) !== 0
@@ -106,14 +102,39 @@ export function describeFrame(
   }
 
   const dlcLen = CAN_DLC_TO_LEN[Math.min(dlc, 15)] ?? dlc
-  const dataText = isRtr || isError ? "" : Array.from(data.subarray(0, dlcLen)).map((b) => hex(b, 2)).join("")
+  const dataText =
+    isRtr || isError
+      ? ""
+      : Array.from(data.subarray(0, dlcLen))
+          .map((b) => hex(b, 2))
+          .join("")
 
   // candump encodes error frames as `<8-digit err ID>#<data hex>`; the ID keeps
   // CAN_ERR_FLAG and the data bytes carry the error-class details.
   const errorCanIdText = isError ? hex((canId & CAN_ERR_MASK) | CAN_ERR_FLAG, 8) : undefined
-  const errorDataText = isError ? Array.from(data.subarray(0, dlcLen)).map((b) => hex(b, 2)).join("") : undefined
+  const errorDataText = isError
+    ? Array.from(data.subarray(0, dlcLen))
+        .map((b) => hex(b, 2))
+        .join("")
+    : undefined
 
-  return { idText, isExtended, isRtr, isError, isFd, brs, esi, overflow, txFailed, dataText, dlc, errorText, errorCanIdText, errorDataText, kind }
+  return {
+    idText,
+    isExtended,
+    isRtr,
+    isError,
+    isFd,
+    brs,
+    esi,
+    overflow,
+    txFailed,
+    dataText,
+    dlc,
+    errorText,
+    errorCanIdText,
+    errorDataText,
+    kind,
+  }
 }
 
 /** candump-like one-line text: `123#DEADBEEF` / `123##1DEADBEEF` / `123#R8` */
@@ -240,7 +261,10 @@ function parseHexData(text: string, fd: boolean): { text: string; rtr: boolean; 
   if (clean.length > max) throw new Error(`Payload too long (max ${max / 2} bytes)`)
   if (clean.length % 2 !== 0) throw new Error("Payload must contain an even number of hex digits")
   const byteLen = clean.length / 2
-  if (fd && !CAN_DLC_TO_LEN.includes(byteLen)) throw new Error(`FD payload length ${byteLen} is not a legal CAN DLC length (0-8, 12, 16, 20, 24, 32, 48, 64 bytes)`)
+  if (fd && !CAN_DLC_TO_LEN.includes(byteLen))
+    throw new Error(
+      `FD payload length ${byteLen} is not a legal CAN DLC length (0-8, 12, 16, 20, 24, 32, 48, 64 bytes)`,
+    )
   return { text: clean.toUpperCase(), rtr: false, rtrDlc: 0 }
 }
 
