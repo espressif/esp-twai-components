@@ -1,0 +1,31 @@
+menu "ISO-TP Protocol"
+
+    config ISO_TP_ENABLE_CAN_FD
+        bool "Enable CAN FD"
+        default n
+        depends on SOC_TWAI_SUPPORT_FD || SOC_TWAI_FD_SUPPORTED
+        help
+            Let the links send CAN FD frames of up to 64 bytes and receive
+            messages in CAN FD frames (ISO 15765-2:2016). A link sends CAN FD
+            frames once its frame length is set to one above 8
+            (esp_isotp_link_config_t::tx_frame_len); a message longer than
+            4095 bytes needs them. Frames are buffered with their largest
+            length for every link, whether it uses CAN FD or not, so leave
+            this off for networks of classic CAN frames only. Sending with
+            the bitrate switch requires the data phase timing of the TWAI
+            node to be configured.
+
+    config ISO_TP_FRAME_PADDING_VALUE
+        hex "Frame Padding Value"
+        default 0xAA
+        range 0x00 0xFF
+        help
+            Byte that the frames of the component are padded with. A link
+            created with esp_isotp_link_config_t::tx_frame_padding sends its
+            frames shorter than 8 bytes with 8 bytes, the rest filled with
+            this byte. CAN FD frames longer than 8 bytes always go out at
+            the next data length the format allows, filled with the same
+            byte. The byte is a property of the bus, so it is the same for
+            every link. Common values: 0x00, 0xAA, 0xCC, 0xFF.
+
+endmenu

@@ -1,0 +1,2 @@
+# The CAN FD tests run where the TWAI controller supports CAN FD
+CONFIG_ISO_TP_ENABLE_CAN_FD=y

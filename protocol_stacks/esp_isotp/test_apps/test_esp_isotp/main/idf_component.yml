@@ -1,0 +1,7 @@
+## IDF Component Manager Manifest File
+dependencies:
+  idf:
+    version: ">=5.5.4"
+  espressif/esp_isotp:
+    version: "*"
+    override_path: "../../.."
