@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           . "${IDF_PATH}/export.sh"
-          python3 -m pip install --quiet idf-ci
+          python3 -m pip install --quiet -r tools/requirements-ci.txt
           python3 -c "import importlib.metadata; print(f\"idf-ci {importlib.metadata.version('idf-ci')}, esptool {importlib.metadata.version('esptool')}\")"
 
       - name: Discover apps
@@ -135,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           . "${IDF_PATH}/export.sh"
-          python3 -m pip install --quiet idf-ci
+          python3 -m pip install --quiet -r tools/requirements-ci.txt
           python3 -c "import importlib.metadata; print(f\"idf-ci {importlib.metadata.version('idf-ci')}, esptool {importlib.metadata.version('esptool')}\")"
 
       - name: Build apps
