@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 # pip install canopen
-import canopen
-from pathlib import Path
 import queue
 import time
+from pathlib import Path
+
+import canopen
 
 EDS_PATH = Path(__file__).resolve().parent / "main" / "OD.eds"
 
