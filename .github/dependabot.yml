@@ -1,0 +1,36 @@
+version: 2
+
+updates:
+  # Most workflow refs are major tags (v5, v6, ...), so group all updates together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Omit update-types: Dependabot excludes v-prefixed revs (dependabot-core#16872).
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      hooks:
+        patterns: ["*"]
+
+  # No lockfile (see .gitignore); "increase" bumps caret ranges in package.json.
+  - package-ecosystem: npm
+    directory: /tools/web_gsusb
+    versioning-strategy: increase
+    schedule:
+      interval: weekly
+    groups:
+      web-gsusb:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
