@@ -6,39 +6,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="WebGS-USB">
   <title>WebGS-USB</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#22335a"/>
-      <stop offset="1" stop-color="#0d1424"/>
+    <linearGradient id="shell" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.45" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="cavity-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#07152e"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="wave-h" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fde047"/>
+      <stop offset="1" stop-color="#facc15"/>
+    </linearGradient>
+    <linearGradient id="wave-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4ade80"/>
+      <stop offset="1" stop-color="#86efac"/>
     </linearGradient>
   </defs>
 
-  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <!-- Friendly footprint ID: three rounded toes above a plump USB-C pebble pad -->
+  <g transform="rotate(-12 32 34)">
+    <ellipse cx="17.5" cy="14.5" rx="5.2" ry="5.6" fill="url(#shell)"/>
+    <circle cx="31.5" cy="11" r="4.3" fill="url(#shell)"/>
+    <circle cx="44.5" cy="15.5" r="3.8" fill="url(#shell)"/>
+    <path d="M8.5 32C8.5 22.5 16 19.5 26.5 19.5C39 19.5 50 23.5 51 35C52 46.5 45 57 29.5 57C15 57 8.5 46.5 8.5 32Z" fill="url(#shell)"/>
 
-  <!-- USB-C plug on the left: the host side of the link. -->
-  <rect x="3" y="27" width="8" height="11" rx="2.6" fill="#cbd5e1"/>
-  <rect x="5" y="30" width="4" height="5" rx="1.1" fill="#0d1424"/>
-  <rect x="10" y="30.4" width="5" height="4.2" fill="#94a3b8"/>
+    <!-- USB-C recessed port cavity -->
+    <rect x="13" y="26.5" width="33" height="24" rx="12" fill="url(#cavity-rim)"/>
+    <rect x="14.5" y="28.5" width="30" height="20" rx="10" fill="#0a1a3a"/>
 
-  <!-- CAN bus on the right: the differential pair, twisted. The twist is the one
-       shape that says "CAN" rather than "any serial cable", so it gets the most
-       room in the mark and the widest stroke. -->
-  <g fill="none" stroke-linecap="round" stroke-width="5">
-    <path d="M35 25.5c5.5 0 5.5 13 11 13s5.5-13 11-13" stroke="#6aa2ff"/>
-    <path d="M35 38.5c5.5 0 5.5-13 11-13s5.5 13 11 13" stroke="#3dbe86"/>
+    <!-- CAN H (yellow) / L (green): recessive merged, dominant split without crossing -->
+    <path d="M18.5 38.5H21.5L25 43H34L37.5 38.5H41" fill="none" stroke="url(#wave-l)"
+          stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M18.5 38.5H21.5L25 34H34L37.5 38.5H41" fill="none" stroke="url(#wave-h)"
+          stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-
-  <!-- The adapter itself, as a character. A light body on the dark badge is the
-       highest contrast in the mark, so the silhouette survives at 16 px. -->
-  <rect x="13.5" y="16.5" width="23.5" height="30" rx="8" fill="#f4f4f5"/>
-  <!-- status LED: the "live capture" cue -->
-  <circle cx="32.2" cy="22" r="2" fill="#ef4444"/>
-  <circle cx="29.6" cy="30.2" r="2.8" fill="#0d1424"/>
-  <circle cx="20.8" cy="30.2" r="2.8" fill="#0d1424"/>
-  <circle cx="30.6" cy="29.2" r="0.95" fill="#f4f4f5"/>
-  <circle cx="21.8" cy="29.2" r="0.95" fill="#f4f4f5"/>
-  <path d="M21.6 37.6c2.2 2.3 6 2.3 8.2 0" fill="none" stroke="#0d1424"
-        stroke-width="2.3" stroke-linecap="round"/>
-  <!-- little feet, so it reads as a device sitting on a bench -->
-  <rect x="17" y="45.5" width="4.6" height="3.2" rx="1.5" fill="#cbd5e1"/>
-  <rect x="28.8" y="45.5" width="4.6" height="3.2" rx="1.5" fill="#cbd5e1"/>
 </svg>
