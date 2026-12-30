@@ -1,1 +1,1 @@
-esp-doxybook==0.3.0
+esp-doxybook
