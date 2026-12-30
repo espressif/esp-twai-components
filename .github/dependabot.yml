@@ -28,7 +28,14 @@ updates:
     groups:
       web-gsusb:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
+
+  - package-ecosystem: pip
+    directory: /tools
+    schedule:
+      interval: weekly
+    groups:
+      pip-tools:
+        patterns: ["*"]
 
   - package-ecosystem: gitsubmodule
     directory: /
